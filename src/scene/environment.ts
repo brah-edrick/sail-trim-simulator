@@ -52,6 +52,121 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   oceanMesh.receiveShadow = true;
   scene.add(oceanMesh);
 
+  // --- TWA Wind-Streak Water Overlay (direction = True Wind, streak length = TWS!) ---
+  // Uses a wave-synced GLSL shader so wind lines hug the waves seamlessly with zero clipping,
+  // remain fixed in world space during tacks/gybes, and scale smoothly in length & drift with TWS!
+  const windLinesGeo = new THREE.PlaneGeometry(190, 190, 64, 64);
+  windLinesGeo.rotateX(-Math.PI / 2);
+  const windLinesUniforms = {
+    uDir: { value: new THREE.Vector2(-0.707, 0.707) }, // Wind travel unit vector (XZ)
+    uWindFrom: { value: new THREE.Vector2(0.707, -0.707) },
+    uWaveOffset: { value: new THREE.Vector2(0, 0) },
+    uWaveAmp: { value: 0.12 },
+    uTime: { value: 0 },
+    uDrift: { value: 0 },
+    uTwsNorm: { value: 0.4 }, // 0 at 4kt -> 1 at 30kt
+  };
+
+  const windLinesMat = new THREE.ShaderMaterial({
+    uniforms: windLinesUniforms,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.FrontSide,
+    vertexShader: /* glsl */ `
+      uniform vec2 uWindFrom;
+      uniform vec2 uWaveOffset;
+      uniform float uWaveAmp;
+      uniform float uTime;
+      varying vec2 vWorldXZ;
+
+      void main() {
+        vec3 p = position;
+        vec2 w = p.xz + uWaveOffset;
+        float proj = dot(w, uWindFrom);
+        float crossW = -w.x * uWindFrom.y + w.y * uWindFrom.x;
+        float waveY =
+          sin(proj * 0.34 + uTime * 1.8) * uWaveAmp +
+          cos(crossW * 0.22 - uTime * 1.2) * uWaveAmp * 0.45;
+        p.y = waveY + 0.045;
+        vWorldXZ = p.xz;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec2 uDir;
+      uniform float uDrift;
+      uniform float uTwsNorm;
+      varying vec2 vWorldXZ;
+
+      float hash11(float p) {
+        p = fract(p * 0.1031);
+        p *= p + 33.33;
+        p *= p + p;
+        return fract(p);
+      }
+
+      float streakLayer(float along, float across, float laneSpacing, float cellLen, float lineWidth, float speedMult, float seedOffset) {
+        float laneId = floor(across / laneSpacing);
+        float laneLocal = fract(across / laneSpacing) - 0.5;
+
+        // Per-lane jitter in both cross-track offset and along-track phase
+        float rnd1 = hash11(laneId * 1.37 + seedOffset);
+        float rnd2 = hash11(laneId * 2.91 + seedOffset + 19.7);
+        float crossCenter = (rnd1 - 0.5) * 0.52;
+        float distCross = abs(laneLocal - crossCenter) * laneSpacing;
+
+        // Crisp anti-aliased line cross-section
+        float widthMask = 1.0 - smoothstep(lineWidth * 0.35, lineWidth, distCross);
+        if (widthMask <= 0.001) return 0.0;
+
+        float s = (along - uDrift * speedMult) / cellLen + rnd2 * 3.7;
+        float cellId = floor(s);
+        float f = fract(s);
+
+        // Subtle per-dash length variation (~80%..112%) driven strongly by TWS!
+        float lenVar = 0.82 + 0.30 * hash11(cellId * 7.13 + laneId * 3.17 + seedOffset);
+        float lineFrac = clamp(mix(0.085, 0.82, uTwsNorm) * lenVar, 0.06, 0.88);
+
+        // Tapered directional streak: smooth fading upwind tail (f=0) -> crisp bright downwind head (f=lineFrac)
+        float tail = smoothstep(0.0, lineFrac * 0.72, f);
+        float head = 1.0 - smoothstep(lineFrac * 0.90, lineFrac, f);
+        float headBoost = 1.0 + 0.45 * smoothstep(lineFrac * 0.65, lineFrac * 0.92, f) * head;
+
+        return widthMask * tail * head * headBoost;
+      }
+
+      void main() {
+        float r = length(vWorldXZ);
+        // Smooth radial fade: clear directly under the hull, fade gracefully into horizon fog
+        float innerFade = smoothstep(2.4, 5.2, r);
+        float outerFade = 1.0 - smoothstep(32.0, 88.0, r);
+        float radMask = innerFade * outerFade;
+        if (radMask <= 0.002) discard;
+
+        // Project world XZ into True Wind coordinates: along = wind travel direction, across = perpendicular
+        float along = vWorldXZ.x * uDir.x + vWorldXZ.y * uDir.y;
+        float across = -vWorldXZ.x * uDir.y + vWorldXZ.y * uDir.x;
+
+        // Layer 1: Primary crisp TWA wind lines (length ~ 1.3m at 4kt -> ~12.5m at 30kt)
+        float l1 = streakLayer(along, across, 2.35, 15.5, 0.085, 1.0, 1.0);
+        // Layer 2: Finer secondary breeze streaks offset between primary lanes
+        float l2 = streakLayer(along + 4.3, across + 1.18, 1.85, 10.5, 0.055, 0.78, 47.3) * 0.62;
+
+        float intensity = clamp(l1 + l2, 0.0, 1.0);
+        if (intensity <= 0.004) discard;
+
+        // Crisp sky-cyan tint in light breeze -> brighter white-cyan in strong wind
+        vec3 baseCol = mix(vec3(0.68, 0.91, 1.0), vec3(0.92, 0.98, 1.0), uTwsNorm);
+        float alpha = intensity * radMask * mix(0.28, 0.56, uTwsNorm);
+        gl_FragColor = vec4(baseCol, alpha);
+      }
+    `,
+  });
+
+  const windLinesMesh = new THREE.Mesh(windLinesGeo, windLinesMat);
+  windLinesMesh.renderOrder = 1;
+  scene.add(windLinesMesh);
+
   // Subtle translucent depth plane below so fin keel & bulb read cleanly underwater
   const deepPlane = new THREE.Mesh(
     new THREE.PlaneGeometry(240, 240),
@@ -142,6 +257,7 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
 
   let waveOffsetX = 0;
   let waveOffsetZ = 0;
+  let windDrift = 0;
 
   const update = (state: AppState, phys: PhysicsOutput, dt: number, timeSec: number) => {
     // Move waves backward along boat heading proportional to boat speed
@@ -152,8 +268,21 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
     waveOffsetZ -= Math.cos(heading) * spd * dt;
 
     const waveAmp = 0.06 + (state.twsKnots / 30) * 0.14;
-    const windFromX = Math.sin(state.worldWindFromRad);
-    const windFromZ = -Math.cos(state.worldWindFromRad);
+    const twaRad = (state.signedTwaDeg * Math.PI) / 180;
+    const worldTrueFrom = twaRad - heading;
+    const windFromX = Math.sin(worldTrueFrom);
+    const windFromZ = -Math.cos(worldTrueFrom);
+
+    // Advance TWA water wind-streak drift smoothly at a rate proportional to TWS
+    const twsNorm = Math.max(0, Math.min(1, (state.twsKnots - 4) / 26));
+    windDrift += (1.1 + state.twsKnots * 0.28) * dt;
+    windLinesUniforms.uDir.value.set(-windFromX, -windFromZ);
+    windLinesUniforms.uWindFrom.value.set(windFromX, windFromZ);
+    windLinesUniforms.uWaveOffset.value.set(waveOffsetX, waveOffsetZ);
+    windLinesUniforms.uWaveAmp.value = waveAmp;
+    windLinesUniforms.uTime.value = timeSec;
+    windLinesUniforms.uDrift.value = windDrift;
+    windLinesUniforms.uTwsNorm.value = twsNorm;
 
     for (let i = 0; i < posAttr.count; i++) {
       const wx = baseX[i] + waveOffsetX;
@@ -184,9 +313,7 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
       // worldZ = -sin(twa)*sin(h) - cos(twa)*cos(h) = -cos(twa - h)
       // Let worldAngle = signedTwa - heading! (Let's check: when heading = 0, worldAngle = signedTwa.
       // When boat turns right/starboard by -delta heading, signedTwa decreases by delta -> worldAngle stays constant!)
-      const twaRad = (state.signedTwaDeg * Math.PI) / 180;
       const awaRad = (phys.signedAwaDeg * Math.PI) / 180;
-      const worldTrueFrom = twaRad - heading;
       const worldAppFrom = awaRad - heading;
 
       positionArrowOnRing(trueWindArrow, worldTrueFrom, ringRadius + 1.55);
