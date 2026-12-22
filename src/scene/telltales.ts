@@ -183,6 +183,47 @@ export function createTelltalesAndFlow(): TelltalesHandle {
     });
   }
 
+  // 4b. Dedicated 3D Internal Spinnaker Cavity Flow Streamlines!
+  // Shows caught air entering the concave spinnaker bowl, decelerating in the pressurized stagnation
+  // dome, and exhausting out the leech (reaching), radially out all 4 edges (deep running),
+  // or swirling downward in an amber recirculation pocket if the leech exit is over-sheeted/choked!
+  interface SpinFlowPath {
+    line: THREE.Line;
+    exitEdge: 'leech' | 'luff' | 'foot' | 'head';
+    slot: number; // -1..+1 spread along that exit edge
+    phase: number;
+  }
+  const spinFlowPts = 28;
+  const spinFlowMat = new THREE.LineBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.90,
+  });
+  const spinFlowDefs: { exitEdge: SpinFlowPath['exitEdge']; slot: number }[] = [
+    { exitEdge: 'leech', slot: -0.78 },
+    { exitEdge: 'leech', slot: -0.38 },
+    { exitEdge: 'leech', slot: 0.0 },
+    { exitEdge: 'leech', slot: 0.40 },
+    { exitEdge: 'leech', slot: 0.78 },
+    { exitEdge: 'luff', slot: -0.68 },
+    { exitEdge: 'luff', slot: -0.22 },
+    { exitEdge: 'luff', slot: 0.25 },
+    { exitEdge: 'luff', slot: 0.70 },
+    { exitEdge: 'foot', slot: -0.55 },
+    { exitEdge: 'foot', slot: 0.0 },
+    { exitEdge: 'foot', slot: 0.55 },
+    { exitEdge: 'head', slot: -0.45 },
+    { exitEdge: 'head', slot: 0.45 },
+  ];
+  const spinFlowPaths: SpinFlowPath[] = spinFlowDefs.map((def, idx) => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(spinFlowPts * 3), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(spinFlowPts * 3), 3));
+    const line = new THREE.Line(geo, spinFlowMat);
+    flowGroup.add(line);
+    return { line, exitEdge: def.exitEdge, slot: def.slot, phase: idx * 0.43 };
+  });
+
   const update = (
     state: AppState,
     phys: PhysicsOutput,
@@ -293,6 +334,173 @@ export function createTelltalesAndFlow(): TelltalesHandle {
           arr[k * 3 + 2] = flowZ * t + perpZ * s.lateralOff + perpZ * wave;
         }
         pos.needsUpdate = true;
+      }
+      // --- Update 3D Internal Spinnaker Cavity Flow Streamlines ---
+      const showSpinFlow = phys.spinnaker.active && phys.spinnaker.snufferSock < 0.85;
+      const runBlend = Math.max(0, Math.min(1, (phys.absTwaDeg - 102) / 56));
+      const stagU = live.spinTotals.cavityStagU;
+      const stagV = live.spinTotals.cavityStagV;
+      const cavityP = live.spinTotals.cavityPressure;
+      const choke = live.spinTotals.cavityChoke;
+      const shadow = live.spinTotals.shadowFrac;
+      const maxOpenV = Math.min(0.94, phys.spinnaker.sockBottomV - 0.04);
+
+      const flowSpeed = Math.max(0.45, phys.awsKnots * 0.085) * (1 - shadow * 0.55);
+
+      for (const path of spinFlowPaths) {
+        path.line.visible = showSpinFlow;
+        if (!showSpinFlow) continue;
+
+        const pos = path.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const col = path.line.geometry.getAttribute('color') as THREE.BufferAttribute;
+        const pArr = pos.array as Float32Array;
+        const cArr = col.array as Float32Array;
+
+        // Determine start (entry inside bowl) and end (escaping edge) in sail (u, v) space!
+        let uStart = stagU;
+        let vStart = Math.min(maxOpenV * 0.85, stagV);
+        let uEnd = 1.0;
+        let vEnd = 0.5;
+
+        if (path.exitEdge === 'leech') {
+          // Reaching: enters near luff and sweeps cleanly across the concave belly to the leech!
+          // Running: starts near central stagnation dome and fans out to the leech!
+          const vBand = Math.max(0.14, Math.min(maxOpenV - 0.06, 0.50 + path.slot * 0.34));
+          uStart = runBlend * stagU + (1 - runBlend) * 0.08;
+          vStart = runBlend * stagV + (1 - runBlend) * vBand;
+          uEnd = 0.99;
+          vEnd = vBand;
+        } else if (path.exitEdge === 'luff') {
+          const vBand = Math.max(0.14, Math.min(maxOpenV - 0.06, 0.50 + path.slot * 0.32));
+          if (runBlend > 0.38) {
+            // Running: air caught in central dome fans OUTWARD around the luff!
+            uStart = stagU;
+            vStart = stagV;
+            uEnd = 0.02;
+            vEnd = vBand;
+          } else {
+            // Reaching: secondary stream sweeping mid-luff -> lower/upper leech exit!
+            uStart = 0.14;
+            vStart = vBand;
+            uEnd = 0.99;
+            vEnd = Math.max(0.10, Math.min(maxOpenV - 0.06, vBand - choke * 0.16));
+          }
+        } else if (path.exitEdge === 'foot') {
+          // Air caught inside cavity spills downward and out under the arched foot!
+          uStart = stagU + path.slot * 0.12;
+          vStart = Math.min(maxOpenV * 0.85, stagV);
+          uEnd = Math.max(0.14, Math.min(0.86, 0.50 + path.slot * 0.32));
+          vEnd = 0.02;
+        } else {
+          // Upper dome exhaust: air rises out over the pressurized upper shoulders / head!
+          uStart = stagU + path.slot * 0.10;
+          vStart = Math.min(maxOpenV * 0.82, stagV + 0.04);
+          uEnd = Math.max(0.22, Math.min(0.78, 0.50 + path.slot * 0.24));
+          vEnd = Math.max(0.25, maxOpenV);
+        }
+
+        // Sample start & exit anchors on the live 3D spinnaker cloth
+        const sEntry = sails.sampleSpin(uStart, vStart);
+        const sExit = sails.sampleSpin(uEnd, vEnd);
+
+        // Compute inward (concave windward side) normal pointing TOWARD the interior cavity!
+        const getInwardNormal = (sample: ReturnType<typeof sails.sampleSpin>): THREE.Vector3 => {
+          const n = sample.normalLeeward.clone();
+          // Outward spinnaker normal points forward/outward (-Z / leeward); inward cavity normal points back toward boat (+Z)!
+          if (n.z < 0) n.negate();
+          return n.normalize();
+        };
+
+        const nEntry = getInwardNormal(sEntry);
+        const nExit = getInwardNormal(sExit);
+
+        // Compute tangent direction leaving the exit edge cleanly into the ambient airflow
+        const exitPoint = sExit.position.clone().addScaledVector(nExit, 0.14);
+        const entryPoint = sEntry.position.clone().addScaledVector(nEntry, 0.28);
+        const exhaustDir = new THREE.Vector3(flowX, 0, flowZ)
+          .multiplyScalar(0.65)
+          .addScaledVector(exitPoint.clone().sub(entryPoint).normalize(), 0.55)
+          .normalize();
+
+        // Traveling bright pulse position along [0..1]
+        const pulse = (timeSec * flowSpeed + path.phase) % 1.0;
+
+        for (let k = 0; k < spinFlowPts; k++) {
+          const t = k / (spinFlowPts - 1);
+          const pt = new THREE.Vector3();
+
+          if (t < 0.26) {
+            // Segment 1: Incoming apparent wind approaching the concave bowl from upwind
+            const a = 1 - t / 0.26; // 1 upwind -> 0 at entry
+            pt.copy(entryPoint)
+              .addScaledVector(new THREE.Vector3(flowX, 0, flowZ), -a * 2.6)
+              .addScaledVector(nEntry, a * 0.55);
+          } else if (t < 0.78) {
+            // Segment 2: Caught INSIDE the spinnaker canopy! Hugs the concave inner nylon & curves outward!
+            const uT = (t - 0.26) / 0.52;
+            // Smooth acceleration out of stagnation core (slow near stag, fast approaching exit edge!)
+            const eased = uT * uT * (3 - 2 * uT);
+            const curU = Math.max(0.01, Math.min(0.99, uStart + (uEnd - uStart) * eased));
+            const curV = Math.max(0.01, Math.min(maxOpenV, vStart + (vEnd - vStart) * eased));
+            const samp = sails.sampleSpin(curU, curV);
+            const nIn = getInwardNormal(samp);
+            // Sit slightly inside the concave bowl (0.28m at stagnation -> 0.14m hugging the exit edge)
+            const inset = 0.30 * (1 - eased * 0.52);
+            pt.copy(samp.position).addScaledVector(nIn, inset);
+
+            // Choked aft pocket swirl (when over-sheeted on a reach) or wake shadow turbulence!
+            if (choke > 0.25 && path.exitEdge === 'leech' && uT > 0.45) {
+              const sw = (uT - 0.45) * choke;
+              pt.y -= sw * 0.55;
+              pt.addScaledVector(nIn, Math.sin(timeSec * 8 + uT * 9 + path.phase) * 0.28 * sw);
+            }
+            if (shadow > 0.35) {
+              pt.x += Math.sin(timeSec * 6.5 + k * 0.6 + path.phase) * 0.22 * shadow;
+              pt.y += Math.cos(timeSec * 5.2 + k * 0.5 + path.phase) * 0.18 * shadow;
+            }
+          } else {
+            // Segment 3: Escaping out around the edge and merging downstream!
+            const e = (t - 0.78) / 0.22;
+            pt.copy(exitPoint).addScaledVector(exhaustDir, e * 2.4);
+            if (path.exitEdge === 'foot') pt.y -= e * 0.35;
+            if (path.exitEdge === 'head') pt.y += e * 0.35;
+          }
+
+          pArr[k * 3] = pt.x;
+          pArr[k * 3 + 1] = pt.y;
+          pArr[k * 3 + 2] = pt.z;
+
+          // Color encodes internal physics + traveling air pulse!
+          // Cyan-white = clean pressurized cavity flow; warm amber = choked/recirculating; slate = wake shadow!
+          let distP = Math.abs(t - pulse);
+          if (distP > 0.5) distP = 1 - distP;
+          const glow = Math.exp(-Math.pow(distP / 0.11, 2));
+
+          let r = 0.22 + glow * 0.75;
+          let g = 0.76 + glow * 0.24;
+          let b = 0.98;
+          if (shadow > 0.42) {
+            r = 0.42 + glow * 0.25;
+            g = 0.52 + glow * 0.25;
+            b = 0.68 + glow * 0.20;
+          } else if (choke > 0.32 && path.exitEdge === 'leech' && t > 0.48) {
+            r = 0.98;
+            g = 0.62 + glow * 0.32;
+            b = 0.18 + glow * 0.35;
+          } else if (t > 0.26 && t < 0.52 && cavityP > 0.35) {
+            // Subtle bright turquoise glow right inside the pressurized stagnation core!
+            r = 0.35 + glow * 0.62;
+            g = 0.94;
+            b = 0.88 + glow * 0.12;
+          }
+          // Fade endpoints smoothly
+          const endFade = Math.min(1, t / 0.12) * Math.min(1, (1 - t) / 0.14);
+          cArr[k * 3] = r * endFade;
+          cArr[k * 3 + 1] = g * endFade;
+          cArr[k * 3 + 2] = b * endFade;
+        }
+        pos.needsUpdate = true;
+        col.needsUpdate = true;
       }
     }
   };
