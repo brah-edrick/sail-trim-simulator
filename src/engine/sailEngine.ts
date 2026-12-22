@@ -755,24 +755,28 @@ export class SailPhysicsEngine {
     // Cut key: rebuild 3D nylon cut rest lengths whenever kite type, cut (A1-A4/S1-S4), hoist, or bowsprit changes!
     const cutKey = `${sp.type}_${sp.cutId}_${rig.kiteHoist}_${state.bowsprit ? 1 : 0}`;
 
-    // Real sailmaker 3D unstretched cut shape (encoding exact SF, SMG, SLU, SLE, draftPos, luffRound!)
+    // Real sailmaker 3D unstretched cut shape (encoding exact SF, SMG, SLU, SLE, clew rise, draftPos, luff vs leech round!)
     const evalDesignedCut = (u: number, v: number, useCurrentCorners: boolean): [number, number, number] => {
+      const hoistScale = rig.kiteHoist === 'fractional' ? 0.87 : 1.0;
       const symHalfChord = sp.sfMeters * 0.39;
-      const asymFootChord = sp.sfMeters * 0.76;
+      const asymFootChord = sp.sfMeters * 0.74;
       const tackZRef =
         sp.type === 'asym_pole'
-          ? -5.1
+          ? -5.15
           : BOAT_DIMS.forestayDeckZ - (state.bowsprit ? BOAT_DIMS.bowspritLength : 0);
+      const asymTackY = sp.type === 'asym_pole' ? 2.25 : BOAT_DIMS.forestayDeckY + 0.25;
+      // True asymmetric geometry: clew rises distinctly above tack while keeping full sheet strap-down & ease authority
+      const asymClewY = asymTackY + cut.clewRiseMeters * hoistScale * 0.38;
       const tack = useCurrentCorners
         ? sp.tackLocal
         : isSym
           ? [wind * symHalfChord, 2.75, -4.3]
-          : [sp.type === 'asym_pole' ? wind * 1.2 : 0, sp.type === 'asym_pole' ? 2.8 : BOAT_DIMS.forestayDeckY + 0.3, tackZRef];
+          : [sp.type === 'asym_pole' ? wind * 1.15 : 0, asymTackY, tackZRef];
       const clew = useCurrentCorners
         ? sp.clewLocal
         : isSym
           ? [lee * symHalfChord, 2.75, -4.3]
-          : [lee * asymFootChord * 0.48, 2.2, tackZRef + asymFootChord * 0.88];
+          : [lee * asymFootChord * 0.48, asymClewY, tackZRef + asymFootChord * 0.88];
       const head = useCurrentCorners ? sp.headLocal : getMastPoint(rig, rig.spinHalyardMastT);
 
       const fDx = clew[0] - tack[0];
@@ -790,7 +794,8 @@ export class SailPhysicsEngine {
       let ty = lerp(clew[1], head[1], v);
       let tz = lerp(clew[2], head[2], v);
 
-      const lr = cut.luffRound * (rig.kiteHoist === 'fractional' ? 0.87 : 1.0);
+      const lr = cut.luffRound * hoistScale;
+      const er = cut.leechRound * hoistScale;
       if (isSym) {
         const symEnv = Math.sin(Math.PI * Math.pow(v, 0.78));
         const flare = lr * 0.68 * symEnv;
@@ -800,12 +805,14 @@ export class SailPhysicsEngine {
         tx += chX * flare + outX * fwd;
         tz += chZ * flare + outZ * fwd;
       } else {
+        // Asymmetric cut: sweeping forward/windward luff shoulder ("big ear" on A2/A4, tauter on A1/A3)
+        // paired with a much straighter, cleaner, shorter leech (driven by cut.leechRound << cut.luffRound)!
         const luffEnv = Math.sin(Math.PI * Math.pow(v, 0.76));
-        const leechEnv = Math.sin(Math.PI * Math.pow(v, 0.90));
-        lx += (-chX * 0.42 + outX * 0.32 + wind * 0.44) * lr * luffEnv;
-        lz += (-chZ * 0.60 + outZ * 0.40) * lr * luffEnv;
-        tx += (chX * 0.16 + outX * 0.20) * lr * leechEnv;
-        tz += (chZ * 0.16 + outZ * 0.20) * lr * leechEnv;
+        const leechEnv = Math.sin(Math.PI * Math.pow(v, 0.92));
+        lx += (-chX * 0.45 + outX * 0.34 + wind * 0.46) * lr * luffEnv;
+        lz += (-chZ * 0.64 + outZ * 0.42) * lr * luffEnv;
+        tx += (chX * 0.14 + outX * 0.12) * er * leechEnv;
+        tz += (chZ * 0.14 + outZ * 0.12) * er * leechEnv;
       }
 
       const secDx = tx - lx;
@@ -827,7 +834,8 @@ export class SailPhysicsEngine {
 
       const profileU = isSym ? Math.pow(Math.sin(Math.PI * u), 0.88) : evalAirfoil(u, cut.draftPos);
       const bulge = profileU * depth;
-      const footArchY = (isSym ? 0.62 : 0.28) * Math.sin(Math.PI * u) * Math.pow(1 - v, 2.2);
+      const footArchProfile = isSym ? Math.sin(Math.PI * u) : Math.sin(Math.PI * Math.pow(u, 0.84));
+      const footArchY = (isSym ? 0.62 : 0.24) * footArchProfile * Math.pow(1 - v, 2.2);
 
       const rx = lerp(lx, tx, u) + nx * bulge;
       const ry = lerp(ly, ty, u) + footArchY;

@@ -13,8 +13,10 @@ export interface KiteCutSpec {
   shortDesc: string;
   sfMeters: number;          // Real foot cloth length (SF)
   smgRatio: number;          // Real Mid-Girth / Foot ratio (SMG / SF, e.g. 0.78 reacher .. 1.02 runner)
-  draftPos: number;          // Horizontal draft position (0.36-0.42 Asym, 0.50 Sym)
+  draftPos: number;          // Horizontal draft position (0.34-0.40 Asym, 0.50 Sym)
   luffRound: number;         // Forward/windward luff round projection (stronger on runners, flatter on reachers)
+  leechRound: number;        // Leech edge round (equal to luffRound on Sym; much straighter/smaller on Asym!)
+  clewRiseMeters: number;    // Flattened clew elevation above tack (0m on Sym; 1.75–2.35m on Asym!)
   fullnessMult: number;      // Belly depth multiplier
   areaScale: number;         // Overall kite size multiplier
   idealMinTwa: number;       // Optimal TWA lower bound
@@ -32,8 +34,10 @@ export const ASYM_CUTS: Record<AsymCutId, KiteCutSpec> = {
     shortDesc: 'Flat entry, SMG 82% — light-air reaching & VMG',
     sfMeters: 7.4,
     smgRatio: 0.82,
-    draftPos: 0.37,
-    luffRound: 1.05,
+    draftPos: 0.36,
+    luffRound: 1.25,
+    leechRound: 0.22,
+    clewRiseMeters: 1.75,
     fullnessMult: 0.84,
     areaScale: 0.98,
     idealMinTwa: 74,
@@ -49,8 +53,10 @@ export const ASYM_CUTS: Record<AsymCutId, KiteCutSpec> = {
     shortDesc: 'Full runner, SMG 98% — deep windward-projecting luff',
     sfMeters: 8.4,
     smgRatio: 0.98,
-    draftPos: 0.42,
-    luffRound: 1.72,
+    draftPos: 0.40,
+    luffRound: 1.76,
+    leechRound: 0.36,
+    clewRiseMeters: 1.55,
     fullnessMult: 1.12,
     areaScale: 1.06,
     idealMinTwa: 112,
@@ -63,11 +69,13 @@ export const ASYM_CUTS: Record<AsymCutId, KiteCutSpec> = {
     id: 'A3',
     kind: 'asym',
     label: 'A3 Reacher',
-    shortDesc: 'Flat reacher, SMG 78% — straight luff, tight exit',
+    shortDesc: 'Flat reacher, SMG 78% — straight luff, high clew, tight exit',
     sfMeters: 7.0,
     smgRatio: 0.78,
-    draftPos: 0.36,
-    luffRound: 0.78,
+    draftPos: 0.34,
+    luffRound: 0.90,
+    leechRound: 0.14,
+    clewRiseMeters: 1.95,
     fullnessMult: 0.76,
     areaScale: 0.92,
     idealMinTwa: 70,
@@ -83,8 +91,10 @@ export const ASYM_CUTS: Record<AsymCutId, KiteCutSpec> = {
     shortDesc: 'Heavy runner, SMG 92% — compact, controlled deep air',
     sfMeters: 7.4,
     smgRatio: 0.92,
-    draftPos: 0.41,
-    luffRound: 1.28,
+    draftPos: 0.39,
+    luffRound: 1.48,
+    leechRound: 0.30,
+    clewRiseMeters: 1.45,
     fullnessMult: 0.95,
     areaScale: 0.86,
     idealMinTwa: 120,
@@ -105,6 +115,8 @@ export const SYM_CUTS: Record<SymCutId, KiteCutSpec> = {
     smgRatio: 0.92,
     draftPos: 0.50,
     luffRound: 1.18,
+    leechRound: 1.18,
+    clewRiseMeters: 0,
     fullnessMult: 0.94,
     areaScale: 0.98,
     idealMinTwa: 94,
@@ -122,6 +134,8 @@ export const SYM_CUTS: Record<SymCutId, KiteCutSpec> = {
     smgRatio: 1.02,
     draftPos: 0.50,
     luffRound: 1.48,
+    leechRound: 1.48,
+    clewRiseMeters: 0,
     fullnessMult: 1.18,
     areaScale: 1.06,
     idealMinTwa: 118,
@@ -139,6 +153,8 @@ export const SYM_CUTS: Record<SymCutId, KiteCutSpec> = {
     smgRatio: 0.82,
     draftPos: 0.50,
     luffRound: 0.82,
+    leechRound: 0.82,
+    clewRiseMeters: 0,
     fullnessMult: 0.78,
     areaScale: 0.92,
     idealMinTwa: 84,
@@ -156,6 +172,8 @@ export const SYM_CUTS: Record<SymCutId, KiteCutSpec> = {
     smgRatio: 0.90,
     draftPos: 0.50,
     luffRound: 1.02,
+    leechRound: 1.02,
+    clewRiseMeters: 0,
     fullnessMult: 0.92,
     areaScale: 0.84,
     idealMinTwa: 126,

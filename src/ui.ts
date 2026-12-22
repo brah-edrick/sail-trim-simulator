@@ -1,6 +1,7 @@
 import { LiveSailTelemetry } from './engine/sailEngine';
 import { SailSliceProfile } from './engine/clothSolver';
 import { computeIdealTrim, degToRad, radToDeg } from './physics';
+import { buildFlattenedKitePlanform, renderFlattenedKiteSvg } from './spinnakerCut';
 import {
   ASYM_CUTS,
   AppState,
@@ -9,6 +10,7 @@ import {
   CameraPreset,
   ControlLineId,
   ForesailType,
+  KiteCutSpec,
   KiteHoistType,
   MainReefLevel,
   PhysicsOutput,
@@ -85,6 +87,62 @@ export function initUI(
   const btnDevLoad = document.getElementById('btn-dev-load') as HTMLButtonElement;
   const btnDevDownload = document.getElementById('btn-dev-download') as HTMLButtonElement;
   const btnDevCopy = document.getElementById('btn-dev-copy') as HTMLButtonElement;
+
+  const kitePopoverEl = document.getElementById('kite-planform-popover')!;
+  const planformSwatchEl = document.getElementById('planform-swatch')!;
+  const planformTitleEl = document.getElementById('planform-title')!;
+  const planformSymBadgeEl = document.getElementById('planform-sym-badge')!;
+  const planformSvgHostEl = document.getElementById('planform-svg-host')!;
+  const planformStatsEl = document.getElementById('planform-stats')!;
+  const planformDescEl = document.getElementById('planform-desc')!;
+
+  function showKitePlanformPreview(cut: KiteCutSpec, anchorEl: HTMLElement) {
+    const hoist: KiteHoistType = state.rigType === 'masthead' ? 'masthead' : state.kiteHoist;
+    const plan = buildFlattenedKitePlanform(cut, hoist);
+    const { svg } = renderFlattenedKiteSvg(plan);
+    const isSym = cut.kind === 'sym';
+
+    planformSwatchEl.style.background = `linear-gradient(135deg,${cut.colors[0]},${cut.colors[1]})`;
+    planformTitleEl.textContent = `${cut.label} (${hoist === 'fractional' ? 'Frac' : 'MH'} Loft Cut)`;
+    planformSymBadgeEl.textContent = isSym
+      ? 'SYM • SLU 1.00× SLE'
+      : `ASYM • SLU ${plan.sluSleRatio.toFixed(2)}× SLE`;
+    planformSymBadgeEl.className = `planform-sym-badge ${isSym ? 'sym' : 'asym'}`;
+    planformSvgHostEl.innerHTML = svg;
+    planformStatsEl.innerHTML = `
+      <div class="planform-stat">
+        <span class="planform-stat-lbl">SMG / SF</span>
+        <span class="planform-stat-val">${Math.round(plan.smgPct)}%</span>
+      </div>
+      <div class="planform-stat">
+        <span class="planform-stat-lbl">DRAFT</span>
+        <span class="planform-stat-val">${Math.round(cut.draftPos * 100)}%</span>
+      </div>
+      <div class="planform-stat">
+        <span class="planform-stat-lbl">AREA</span>
+        <span class="planform-stat-val">${plan.areaM2.toFixed(0)} m²</span>
+      </div>
+      <div class="planform-stat">
+        <span class="planform-stat-lbl">SWEET TWA</span>
+        <span class="planform-stat-val">${cut.idealMinTwa}°–${cut.idealMaxTwa}°</span>
+      </div>
+    `;
+    planformDescEl.textContent = `${cut.shortDesc} • Ideal ~${cut.idealTwsMid} kt TWS`;
+
+    kitePopoverEl.classList.remove('hidden');
+    // Vertically align near the hovered button, clamped cleanly inside the viewport
+    const anchorRect = anchorEl.getBoundingClientRect();
+    const popRect = kitePopoverEl.getBoundingClientRect();
+    const panelWidth = window.innerWidth <= 900 ? 295 : 344;
+    kitePopoverEl.style.right = `${panelWidth + 24}px`;
+    const idealTop = anchorRect.top + anchorRect.height * 0.5 - popRect.height * 0.5;
+    const clampedTop = Math.max(14, Math.min(window.innerHeight - popRect.height - 14, idealTop));
+    kitePopoverEl.style.top = `${Math.round(clampedTop)}px`;
+  }
+
+  function hideKitePlanformPreview() {
+    kitePopoverEl.classList.add('hidden');
+  }
 
   const sliderInputs = new Map<string, { input: HTMLInputElement; valEl: HTMLSpanElement }>();
 
@@ -254,6 +312,19 @@ export function initUI(
   });
 
   for (const btn of foresailBtns) {
+    const foreType = btn.dataset.fore as ForesailType;
+    if (foreType === 'asym' || foreType === 'asym_pole' || foreType === 'sym') {
+      btn.addEventListener('mouseenter', () => {
+        const cut = foreType === 'sym' ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
+        showKitePlanformPreview(cut, btn);
+      });
+      btn.addEventListener('mouseleave', hideKitePlanformPreview);
+      btn.addEventListener('focus', () => {
+        const cut = foreType === 'sym' ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
+        showKitePlanformPreview(cut, btn);
+      });
+      btn.addEventListener('blur', hideKitePlanformPreview);
+    }
     btn.addEventListener('click', () => {
       const nextFore = btn.dataset.fore as ForesailType;
       state.foresail = nextFore;
@@ -262,6 +333,7 @@ export function initUI(
         state.staysailUp = false;
         if (!state.mainUp) state.mainUp = true;
       }
+      hideKitePlanformPreview();
       ensureValidTwaForPlan(true);
       rebuildControls();
       actions.onStateChanged();
@@ -741,6 +813,10 @@ export function initUI(
         btn.className = `cut-btn ${cut.id === activeCutId ? 'active' : ''}`;
         btn.title = `${cut.label}: ${cut.shortDesc} (Sweet spot ${cut.idealMinTwa}°–${cut.idealMaxTwa}° TWA)`;
         btn.innerHTML = `<span class="cut-swatch" style="background:linear-gradient(135deg,${cut.colors[0]},${cut.colors[1]})"></span><span>${cut.id}</span>`;
+        btn.addEventListener('mouseenter', () => showKitePlanformPreview(cut, btn));
+        btn.addEventListener('mouseleave', hideKitePlanformPreview);
+        btn.addEventListener('focus', () => showKitePlanformPreview(cut, btn));
+        btn.addEventListener('blur', hideKitePlanformPreview);
         btn.addEventListener('click', () => {
           if (isSym) {
             state.symCut = cut.id as SymCutId;
@@ -748,10 +824,14 @@ export function initUI(
             state.asymCut = cut.id as AsymCutId;
           }
           rebuildControls();
+          // Keep preview live on the newly clicked cut while cursor stays over it
+          const freshBtn = controlsScrollEl.querySelector<HTMLButtonElement>(`.cut-btn.active`);
+          if (freshBtn) showKitePlanformPreview(cut, freshBtn);
           actions.onStateChanged();
         });
         cutRow.appendChild(btn);
       }
+      cutRow.addEventListener('mouseleave', hideKitePlanformPreview);
       spinBody.appendChild(cutRow);
 
       const cutDescEl = document.createElement('div');
