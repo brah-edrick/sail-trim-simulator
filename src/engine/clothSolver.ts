@@ -850,7 +850,7 @@ export class SailClothSim {
           ? 0.72 + 0.56 * Math.sin(Math.PI * clamp(uMid, 0.02, 0.98))
           : 0.42 + 1.05 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), 0.58));
 
-      const luffThresholdDeg = this.kind === 'spinnaker' ? 15 : 3.5;
+      const luffThresholdDeg = this.kind === 'spinnaker' ? 6.5 : 3.5;
       const stallThresholdDeg = this.kind === 'spinnaker' ? 58 : 28;
 
       // On a spinnaker, real luff curl initiates when EITHER chord AoA drops low (<15°) OR the curved
