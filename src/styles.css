@@ -493,7 +493,22 @@ body,
 }
 
 .main-pill {
-  padding: 6px 9px;
+  padding: 6px 8px;
+}
+
+.gs-pill {
+  padding: 6px 7px;
+  font-size: 10.5px;
+}
+
+.gs-pill.active {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+
+.gs-pill.hidden {
+  display: none;
 }
 
 .foresail-grid {
@@ -671,6 +686,39 @@ body,
   display: flex;
   justify-content: space-between;
   align-items: center;
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 2px 2px;
+  cursor: pointer;
+  border-radius: 6px;
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.group-title:hover {
+  color: #e0f2fe;
+  background: rgba(51, 65, 85, 0.35);
+}
+
+.group-chevron {
+  font-size: 11px;
+  color: var(--text-muted);
+  transition: transform 0.16s ease;
+  display: inline-block;
+}
+
+.control-group.collapsed .group-chevron {
+  transform: rotate(-90deg);
+}
+
+.group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.control-group.collapsed .group-body {
+  display: none;
 }
 
 .slider-group.compact {

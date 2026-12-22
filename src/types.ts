@@ -196,7 +196,11 @@ export type ControlLineId =
   | 'spinTwingSheet'
   | 'spinTwingGuy'
   | 'poleToppingLift'
-  | 'poleCar';
+  | 'poleCar'
+  // Genoa Staysail (GS)
+  | 'gsSheet'
+  | 'gsHalyard'
+  | 'gsLead';
 
 export interface MainControls {
   mainSheet: number;       // 0 = fully eased, 1 = fully trimmed
@@ -235,6 +239,19 @@ export interface SpinnakerControls {
   poleCar: number;         // 0 = low on mast, 0.5 = mid, 1 = high on mast
 }
 
+export interface StaysailControls {
+  gsSheet: number;         // 0 = eased, 1 = trimmed tight
+  gsHalyard: number;       // 0 = slack luff, 1 = tight luff
+  gsLead: number;          // 0 = aft (open leech), 1 = forward (closed leech)
+}
+
+export interface CollapsedPanels {
+  main: boolean;
+  genoa: boolean;
+  spinnaker: boolean;
+  staysail: boolean;
+}
+
 export interface VisualToggles {
   stripes: boolean;
   telltales: boolean;
@@ -271,6 +288,7 @@ export interface AppState {
   mainUp: boolean;
   mainReef: MainReefLevel;
   foresail: ForesailType;
+  staysailUp: boolean;       // Optional Genoa Staysail (GS) hoisted inside foretriangle when a headsail/kite is up
   asymCut: AsymCutId;
   symCut: SymCutId;
   wingOnWing: boolean;
@@ -281,13 +299,15 @@ export interface AppState {
   main: MainControls;
   genoa: GenoaControls;
   spinnaker: SpinnakerControls;
+  staysail: StaysailControls;
   toggles: VisualToggles;
+  collapsedPanels: CollapsedPanels;
   highlightedLine: ControlLineId | null;
   maneuver: ManeuverState;
 }
 
 export interface SailDiagnostic {
-  sail: 'Mainsail' | 'Genoa' | 'Spinnaker';
+  sail: 'Mainsail' | 'Genoa' | 'Spinnaker' | 'Genoa Staysail (GS)';
   status: 'optimal' | 'warning' | 'alert';
   summary: string;
   metrics: string;
@@ -396,6 +416,27 @@ export interface SpinnakerAeroState {
   leechTelltale: number[];
 }
 
+export interface StaysailAeroState {
+  active: boolean;
+  sideSign: 1 | -1;
+  stayMastT: number;
+  tackLocal: [number, number, number];
+  headLocal: [number, number, number];
+  clewLocal: [number, number, number];
+  leadPointLocal: [number, number, number];
+  footLength: number;
+  camberDepth: number;
+  draftPos: number;
+  twistRad: number;
+  luffingAmount: number;
+  stallAmount: number;
+  efficiency: number;
+  sheetingAngleDeg: number;
+  windwardTelltale: number[];
+  leewardTelltale: number[];
+  leechTelltale: number[];
+}
+
 export interface PhysicsOutput {
   tackSign: 1 | -1;          // +1 = Starboard tack (wind from +X), -1 = Port tack (wind from -X)
   leewardSign: 1 | -1;       // -tackSign
@@ -405,7 +446,7 @@ export interface PhysicsOutput {
   awsKnots: number;
   boatSpeedKnots: number;
   heelRad: number;
-  whiteSailHeelRad: number;   // Heel from Mainsail + Genoa only (without spinnaker)
+  whiteSailHeelRad: number;   // Heel from Mainsail + Genoa + GS (without spinnaker)
   spinHeelDeltaRad: number;   // Additional heel contributed by a filled spinnaker (scaled by live cloth fill!)
   pitchRad: number;
   rudderAngleRad: number;
@@ -414,6 +455,7 @@ export interface PhysicsOutput {
   main: MainAeroState;
   genoa: GenoaAeroState;
   spinnaker: SpinnakerAeroState;
+  staysail: StaysailAeroState;
   diagnostics: SailDiagnostic[];
 }
 
@@ -513,7 +555,7 @@ export function getSailCapabilities(state: Pick<AppState, 'mainUp' | 'foresail' 
 
 export interface SliderMeta {
   id: ControlLineId;
-  group: 'main' | 'genoa' | 'spinnaker';
+  group: 'main' | 'genoa' | 'spinnaker' | 'staysail';
   label: string;
   min: number;
   max: number;
@@ -824,5 +866,41 @@ export const CONTROL_METADATA: Record<ControlLineId, SliderMeta> = {
     rightLabel: 'High',
     effectHint: 'Adjusts inboard pole height on the mast track so the pole stays horizontal across wind angles.',
     color: '#93c5fd',
+  },
+  gsSheet: {
+    id: 'gsSheet',
+    group: 'staysail',
+    label: 'GS Sheet',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased',
+    rightLabel: 'Trimmed',
+    effectHint: 'Trims the Genoa Staysail (GS) inside the foretriangle to fill the lower slot and boost reaching speed.',
+    color: '#fbbf24',
+  },
+  gsHalyard: {
+    id: 'gsHalyard',
+    group: 'staysail',
+    label: 'GS Halyard / Luff',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Slack',
+    rightLabel: 'Tight',
+    effectHint: 'Tensions the free-flying staysail luff cable to flatten the entry and pull draft forward.',
+    color: '#f59e0b',
+  },
+  gsLead: {
+    id: 'gsLead',
+    group: 'staysail',
+    label: 'GS Sheet Lead',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Aft (Open)',
+    rightLabel: 'Fwd (Closed)',
+    effectHint: 'Shifts the staysail sheet lead fore/aft to balance foot camber vs. upper leech twist.',
+    color: '#fcd34d',
   },
 };

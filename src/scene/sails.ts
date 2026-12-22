@@ -17,6 +17,8 @@ import {
   MAIN_SIM_V,
   SPIN_SIM_U,
   SPIN_SIM_V,
+  STAYSAIL_SIM_U,
+  STAYSAIL_SIM_V,
   SailPhysicsEngine,
 } from '../engine/sailEngine';
 
@@ -37,6 +39,7 @@ export interface SailsSceneHandle {
   sampleMain: (u: number, v: number) => SailSurfaceSample;
   sampleGenoa: (u: number, v: number) => SailSurfaceSample;
   sampleSpin: (u: number, v: number) => SailSurfaceSample;
+  sampleStaysail: (u: number, v: number) => SailSurfaceSample;
 }
 
 const FURL_SEGMENTS = 20;
@@ -54,6 +57,10 @@ export function createSailsScene(): SailsSceneHandle {
   const genoaTexPlain = createSailTexture('genoa', false, false);
   const genoaTexStripesDark = createSailTexture('genoa', true, true);
   const genoaTexPlainDark = createSailTexture('genoa', false, true);
+  const gsTexStripes = createSailTexture('staysail', true, false);
+  const gsTexPlain = createSailTexture('staysail', false, false);
+  const gsTexStripesDark = createSailTexture('staysail', true, true);
+  const gsTexPlainDark = createSailTexture('staysail', false, true);
 
   const spinTexCache = new Map<string, THREE.CanvasTexture>();
   const getSpinTexture = (cut: KiteCutSpec, withStripes: boolean, darkMode: boolean): THREE.CanvasTexture => {
@@ -97,10 +104,21 @@ export function createSailsScene(): SailsSceneHandle {
     vertexColors: false,
   });
 
+  const gsMat = new THREE.MeshStandardMaterial({
+    map: gsTexStripes,
+    roughness: 0.40,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.91,
+    vertexColors: false,
+  });
+
   // --- Cloth-Backed BufferGeometries ---
   const mainGeo = createGridGeometry(MAIN_SIM_U, MAIN_SIM_V);
   const genoaGeo = createGridGeometry(GENOA_SIM_U, GENOA_SIM_V);
   const spinGeo = createGridGeometry(SPIN_SIM_U, SPIN_SIM_V);
+  const gsGeo = createGridGeometry(STAYSAIL_SIM_U, STAYSAIL_SIM_V);
 
   const mainMesh = new THREE.Mesh(mainGeo, mainMat);
   mainMesh.castShadow = true;
@@ -116,6 +134,12 @@ export function createSailsScene(): SailsSceneHandle {
   spinMesh.castShadow = true;
   spinMesh.receiveShadow = true;
   group.add(spinMesh);
+
+  const gsMesh = new THREE.Mesh(gsGeo, gsMat);
+  gsMesh.castShadow = true;
+  gsMesh.receiveShadow = true;
+  gsMesh.visible = false;
+  group.add(gsMesh);
 
   // --- 1. Mainsail Reefed Slab Bundle along boom ---
   const reefPts = Array.from({ length: 12 }, () => new THREE.Vector3());
@@ -253,6 +277,7 @@ export function createSailsScene(): SailsSceneHandle {
       mainMat.vertexColors = showPressure;
       genoaMat.vertexColors = showPressure;
       spinMat.vertexColors = showPressure;
+      gsMat.vertexColors = showPressure;
 
       // In Flow Map mode always use light neutral cloth so heatmap colors stay crystal-clear
       const useDarkSail = isDark && !showPressure;
@@ -262,12 +287,17 @@ export function createSailsScene(): SailsSceneHandle {
       genoaMat.map = useDarkSail
         ? stripesEnabled ? genoaTexStripesDark : genoaTexPlainDark
         : stripesEnabled ? genoaTexStripes : genoaTexPlain;
+      gsMat.map = useDarkSail
+        ? stripesEnabled ? gsTexStripesDark : gsTexPlainDark
+        : stripesEnabled ? gsTexStripes : gsTexPlain;
 
       // Subtle cool rim-fill emissive in Dark Mode so shaded dark carbon panels never crush to flat black
       mainMat.emissive.setHex(useDarkSail ? 0x102036 : 0x000000);
       mainMat.emissiveIntensity = useDarkSail ? 0.42 : 0.0;
       genoaMat.emissive.setHex(useDarkSail ? 0x122238 : 0x000000);
       genoaMat.emissiveIntensity = useDarkSail ? 0.42 : 0.0;
+      gsMat.emissive.setHex(useDarkSail ? 0x132638 : 0x000000);
+      gsMat.emissiveIntensity = useDarkSail ? 0.44 : 0.0;
       spinMat.emissive.setHex(useDarkSail ? 0x0c1829 : 0x000000);
       spinMat.emissiveIntensity = useDarkSail ? 0.32 : 0.0;
 
@@ -277,6 +307,7 @@ export function createSailsScene(): SailsSceneHandle {
 
       mainMat.needsUpdate = true;
       genoaMat.needsUpdate = true;
+      gsMat.needsUpdate = true;
       spinMat.needsUpdate = true;
       activeSpinTexKey = '';
     }
@@ -412,6 +443,12 @@ export function createSailsScene(): SailsSceneHandle {
       sockSleeveMesh.visible = false;
       bellGroup.visible = false;
     }
+
+    // 4. Genoa Staysail (GS) cloth
+    gsMesh.visible = phys.staysail.active;
+    if (phys.staysail.active) {
+      syncClothToGeometry(engine.staysailSim, gsGeo, showPressure);
+    }
   };
 
   const sampleGrid = (
@@ -449,6 +486,7 @@ export function createSailsScene(): SailsSceneHandle {
     sampleMain: (u, v) => sampleGrid(mainGeo, MAIN_SIM_U, MAIN_SIM_V, u, v),
     sampleGenoa: (u, v) => sampleGrid(genoaGeo, GENOA_SIM_U, GENOA_SIM_V, u, v),
     sampleSpin: (u, v) => sampleGrid(spinGeo, SPIN_SIM_U, SPIN_SIM_V, u, v),
+    sampleStaysail: (u, v) => sampleGrid(gsGeo, STAYSAIL_SIM_U, STAYSAIL_SIM_V, u, v),
   };
 }
 
@@ -629,7 +667,7 @@ function createKiteTexture(cut: KiteCutSpec, withStripes: boolean, darkMode = fa
   return tex;
 }
 
-function createSailTexture(kind: 'main' | 'genoa', withStripes: boolean, darkMode = false): THREE.CanvasTexture {
+function createSailTexture(kind: 'main' | 'genoa' | 'staysail', withStripes: boolean, darkMode = false): THREE.CanvasTexture {
   const size = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -643,6 +681,10 @@ function createSailTexture(kind: 'main' | 'genoa', withStripes: boolean, darkMod
       grad.addColorStop(0, '#1e293b');
       grad.addColorStop(0.55, '#273549');
       grad.addColorStop(1, '#1a2435');
+    } else if (kind === 'staysail') {
+      grad.addColorStop(0, '#1c303d');
+      grad.addColorStop(0.55, '#264252');
+      grad.addColorStop(1, '#172733');
     } else {
       grad.addColorStop(0, '#223045');
       grad.addColorStop(0.55, '#2d3f58');
@@ -661,7 +703,7 @@ function createSailTexture(kind: 'main' | 'genoa', withStripes: boolean, darkMod
       ctx.lineTo(size, y);
       ctx.stroke();
     }
-    ctx.strokeStyle = 'rgba(56,189,248,0.08)';
+    ctx.strokeStyle = kind === 'staysail' ? 'rgba(251,191,36,0.12)' : 'rgba(56,189,248,0.08)';
     ctx.lineWidth = 1.5;
     for (let i = -8; i < 16; i++) {
       ctx.beginPath();
@@ -670,10 +712,10 @@ function createSailTexture(kind: 'main' | 'genoa', withStripes: boolean, darkMod
       ctx.stroke();
     }
   } else {
-    ctx.fillStyle = kind === 'main' ? '#f8fafc' : '#f1f5f9';
+    ctx.fillStyle = kind === 'main' ? '#f8fafc' : kind === 'staysail' ? '#fefce8' : '#f1f5f9';
     ctx.fillRect(0, 0, size, size);
 
-    ctx.strokeStyle = 'rgba(148,163,184,0.28)';
+    ctx.strokeStyle = kind === 'staysail' ? 'rgba(217,119,6,0.20)' : 'rgba(148,163,184,0.28)';
     ctx.lineWidth = 2;
     for (let i = 1; i < 12; i++) {
       const y = (i / 12) * size;
@@ -697,8 +739,8 @@ function createSailTexture(kind: 'main' | 'genoa', withStripes: boolean, darkMod
   if (withStripes) {
     const stripeHeights = [0.26, 0.52, 0.76];
     const stripeColor = darkMode
-      ? kind === 'main' ? '#38bdf8' : '#7dd3fc'
-      : kind === 'main' ? '#0f172a' : '#0369a1';
+      ? kind === 'main' ? '#38bdf8' : kind === 'staysail' ? '#fbbf24' : '#7dd3fc'
+      : kind === 'main' ? '#0f172a' : kind === 'staysail' ? '#d97706' : '#0369a1';
     for (const v of stripeHeights) {
       const y = (1 - v) * size;
       ctx.fillStyle = stripeColor;
@@ -709,6 +751,21 @@ function createSailTexture(kind: 'main' | 'genoa', withStripes: boolean, darkMod
       ctx.fillStyle = '#fbbf24';
       ctx.fillRect(size * 0.50 - 2, y - 13, 4, 26);
     }
+  }
+
+  // Subtle "GS" badge near mid-leech on staysail so it's unmistakably identifiable in the slot
+  if (kind === 'staysail') {
+    ctx.save();
+    ctx.fillStyle = darkMode ? 'rgba(15, 23, 42, 0.82)' : 'rgba(180, 83, 9, 0.85)';
+    ctx.beginPath();
+    ctx.roundRect(size * 0.44, size * 0.56, size * 0.16, size * 0.09, 14);
+    ctx.fill();
+    ctx.font = '800 52px Inter, -apple-system, sans-serif';
+    ctx.fillStyle = darkMode ? '#fde68a' : '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('GS', size * 0.52, size * 0.608);
+    ctx.restore();
   }
 
   // Crisp edge tape so sail perimeter always reads sharply against dark sky/water

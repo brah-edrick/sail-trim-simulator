@@ -23,6 +23,7 @@ interface PersistedSettings {
   mainUp: boolean;
   mainReef: MainReefLevel;
   foresail: ForesailType;
+  staysailUp: boolean;
   asymCut: AsymCutId;
   symCut: SymCutId;
   wingOnWing: boolean;
@@ -31,7 +32,9 @@ interface PersistedSettings {
   main: AppState['main'];
   genoa: AppState['genoa'];
   spinnaker: AppState['spinnaker'];
+  staysail: AppState['staysail'];
   toggles: AppState['toggles'];
+  collapsedPanels: AppState['collapsedPanels'];
 }
 
 const VALID_CAMERAS: CameraPreset[] = ['quarter', 'leech', 'top', 'bow', 'helm'];
@@ -79,6 +82,7 @@ export function loadSavedSettings(state: AppState): CameraPreset {
     if (!state.mainUp && state.foresail === 'none') {
       state.mainUp = true;
     }
+    state.staysailUp = boolOr(parsed.staysailUp, state.staysailUp) && state.foresail !== 'none';
     if (parsed.asymCut && parsed.asymCut in ASYM_CUTS) {
       state.asymCut = parsed.asymCut as AsymCutId;
     }
@@ -143,6 +147,21 @@ export function loadSavedSettings(state: AppState): CameraPreset {
       state.toggles.compass = boolOr(t.compass, state.toggles.compass);
       state.toggles.darkMode = boolOr(t.darkMode, state.toggles.darkMode);
     }
+
+    if (parsed.staysail && typeof parsed.staysail === 'object') {
+      const gs = parsed.staysail;
+      state.staysail.gsSheet = numOr(gs.gsSheet, state.staysail.gsSheet, 0, 1);
+      state.staysail.gsHalyard = numOr(gs.gsHalyard, state.staysail.gsHalyard, 0, 1);
+      state.staysail.gsLead = numOr(gs.gsLead, state.staysail.gsLead, 0, 1);
+    }
+
+    if (parsed.collapsedPanels && typeof parsed.collapsedPanels === 'object') {
+      const cp = parsed.collapsedPanels;
+      state.collapsedPanels.main = boolOr(cp.main, state.collapsedPanels.main);
+      state.collapsedPanels.genoa = boolOr(cp.genoa, state.collapsedPanels.genoa);
+      state.collapsedPanels.spinnaker = boolOr(cp.spinnaker, state.collapsedPanels.spinnaker);
+      state.collapsedPanels.staysail = boolOr(cp.staysail, state.collapsedPanels.staysail);
+    }
   } catch {
     // Ignore storage access or JSON parse errors (e.g. private browsing)
   }
@@ -163,6 +182,7 @@ export function saveSettings(state: AppState, cameraPreset: CameraPreset): void 
       mainUp: state.mainUp,
       mainReef: state.mainReef,
       foresail: state.foresail,
+      staysailUp: state.staysailUp,
       asymCut: state.asymCut,
       symCut: state.symCut,
       wingOnWing: state.wingOnWing,
@@ -171,7 +191,9 @@ export function saveSettings(state: AppState, cameraPreset: CameraPreset): void 
       main: { ...state.main },
       genoa: { ...state.genoa },
       spinnaker: { ...state.spinnaker },
+      staysail: { ...state.staysail },
       toggles: { ...state.toggles },
+      collapsedPanels: { ...state.collapsedPanels },
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch {

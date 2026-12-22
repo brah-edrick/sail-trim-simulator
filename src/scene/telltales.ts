@@ -158,6 +158,24 @@ export function createTelltalesAndFlow(): TelltalesHandle {
     return r;
   });
 
+  // 3b. Genoa Staysail (GS) Luff & Leech Telltales
+  const gsHeights = [0.24, 0.50, 0.76];
+  const gsWindRibbons = gsHeights.map(() => {
+    const r = createRibbon(0xf97316, 0.44, 0.042, 6);
+    telltaleGroup.add(r.mesh);
+    return r;
+  });
+  const gsLeeRibbons = gsHeights.map(() => {
+    const r = createRibbon(0x22c55e, 0.44, 0.042, 6);
+    telltaleGroup.add(r.mesh);
+    return r;
+  });
+  const gsLeechRibbons = gsHeights.map(() => {
+    const r = createRibbon(0xfbbf24, 0.46, 0.042, 6);
+    telltaleGroup.add(r.mesh);
+    return r;
+  });
+
   // 4. Optional 3D Airflow Streamlines around sails (animated dashed/moving light streaks)
   const streamlineCount = 15;
   const streamPtsPerLine = 28;
@@ -306,6 +324,34 @@ export function createTelltalesAndFlow(): TelltalesHandle {
       const nLeech = sLeech.normalLeeward.clone();
       if (nLeech.z > 0) nLeech.negate();
       updateRibbon(rLeech, sLeech.position, sLeech.tangentChord, nLeech, live.spinLeechTelltales[i] ?? 1, timeSec, i * 2.5 + 1.3);
+    }
+
+    // --- Update Genoa Staysail (GS) Telltales ---
+    for (let i = 0; i < gsHeights.length; i++) {
+      const rw = gsWindRibbons[i];
+      const rl = gsLeeRibbons[i];
+      const rLeech = gsLeechRibbons[i];
+      const vis = phys.staysail.active && state.toggles.telltales;
+      rw.mesh.visible = vis;
+      rl.mesh.visible = vis;
+      rLeech.mesh.visible = vis;
+      if (!vis) continue;
+
+      const gsSide = phys.staysail.sideSign;
+      const luffSample = sails.sampleStaysail(0.18, gsHeights[i]);
+      const normalLee = luffSample.normalLeeward.clone();
+      if (normalLee.x * gsSide < 0) normalLee.negate();
+      const normalWind = normalLee.clone().negate();
+
+      const anchorWind = luffSample.position.clone().addScaledVector(normalWind, 0.04);
+      const anchorLee = luffSample.position.clone().addScaledVector(normalLee, 0.04);
+      updateRibbon(rw, anchorWind, luffSample.tangentChord, normalWind, live.gsWindTelltales[i] ?? 1, timeSec, i * 1.9);
+      updateRibbon(rl, anchorLee, luffSample.tangentChord, normalLee, live.gsLeeTelltales[i] ?? 1, timeSec, i * 1.9 + 0.8);
+
+      const leechSample = sails.sampleStaysail(1.0, gsHeights[i]);
+      const leechNorm = leechSample.normalLeeward.clone();
+      if (leechNorm.x * gsSide < 0) leechNorm.negate();
+      updateRibbon(rLeech, leechSample.position, leechSample.tangentChord, leechNorm, live.gsLeechTelltales[i] ?? 1, timeSec, i * 2.7);
     }
 
     // --- Update 3D Airflow Streamlines ---

@@ -78,6 +78,11 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
   registerLine('poleToppingLift', 3, 0.018);
   registerLine('poleCar', 3, 0.018);
 
+  // Genoa Staysail (GS) lines
+  registerLine('gsSheet', 4, 0.018);
+  registerLine('gsHalyard', 4, 0.015);
+  registerLine('gsLead', 3, 0.016);
+
   // Extra visual indicator ring for active inhauler/outhauler floating block
   const floatingRingMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
@@ -481,6 +486,34 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
       [trackBot[0], trackBot[1], trackBot[2] - 0.12],
       [trackMid[0], trackMid[1], trackMid[2] - 0.12],
       [trackTop[0], trackTop[1], trackTop[2] - 0.12],
+    ]);
+
+    // --- GENOA STAYSAIL (GS) LINES ---
+    const gsOn = phys.staysail.active;
+    const gsSide = phys.staysail.sideSign;
+    const gsWinch: [number, number, number] = [gsSide * 1.12, 1.32, 2.85];
+    const gsMastExit = getMastPoint(rig, phys.staysail.stayMastT);
+    const liveGsClew = engine.telemetry.staysailClew;
+    const liveGsHead = engine.telemetry.staysailHead;
+
+    emit('gsSheet', gsOn, [
+      liveGsClew,
+      phys.staysail.leadPointLocal,
+      [gsSide * (BOAT_DIMS.jibTrackX + 0.12), BOAT_DIMS.jibTrackY + 0.08, 2.35],
+      gsWinch,
+    ]);
+
+    emit('gsHalyard', gsOn, [
+      [mastBase[0] - 0.05, mastBase[1] + 0.18, mastBase[2] - 0.09],
+      [gsMastExit[0], gsMastExit[1], gsMastExit[2] - 0.08],
+      liveGsHead,
+      [liveGsHead[0], liveGsHead[1] - 0.10, liveGsHead[2]],
+    ]);
+
+    emit('gsLead', gsOn, [
+      [gsSide * (BOAT_DIMS.jibTrackX + 0.24), BOAT_DIMS.jibTrackY + 0.06, 0.80],
+      phys.staysail.leadPointLocal,
+      [gsSide * (BOAT_DIMS.jibTrackX + 0.24), BOAT_DIMS.jibTrackY + 0.06, 2.30],
     ]);
 
     // --- UPDATE HIGH-VISIBILITY HIGHLIGHT FX (Halo + Tracing Arrows + Beacons + Floating Label) ---

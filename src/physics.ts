@@ -11,6 +11,7 @@ import {
   SYM_CUTS,
   SailDiagnostic,
   SpinnakerAeroState,
+  StaysailAeroState,
   getSailCapabilities,
 } from './types';
 
@@ -320,6 +321,28 @@ export function getForestayPoint(
 }
 
 /**
+ * Evaluate a point along the inner Genoa Staysail (GS) luff cable (t in [0, 1]).
+ * Tack sits cleanly aft of the forestay (~40% toward mast); head attaches below forestay hounds.
+ */
+export function getStaysailStayPoint(
+  rig: RigState,
+  t: number,
+  leewardSign: number
+): [number, number, number] {
+  const s = clamp(t, 0, 1);
+  const tackY = BOAT_DIMS.deckY + 0.14;
+  const tackZ = -3.45;
+  const stayMastT = rig.rigType === 'fractional' ? 0.72 : 0.78;
+  const top = getMastPoint(rig, stayMastT);
+  const sag = rig.forestaySag * 0.52 * Math.sin(Math.PI * s);
+  return [
+    lerp(0, top[0], s) + leewardSign * sag * 0.85,
+    lerp(tackY, top[1], s),
+    lerp(tackZ, top[2], s) + sag * 0.25,
+  ];
+}
+
+/**
  * Generate ideal baseline trim settings for a given rig, sail combo, unsigned TWA, and TWS.
  */
 export function computeIdealTrim(
@@ -332,6 +355,7 @@ export function computeIdealTrim(
   main: AppState['main'];
   genoa: AppState['genoa'];
   spinnaker: AppState['spinnaker'];
+  staysail: AppState['staysail'];
 } {
   const windFactor = clamp((twsKnots - 6) / 20, 0, 1);
   const upwindness = clamp(1 - (absTwaDeg - 40) / 130, 0, 1);
@@ -437,6 +461,11 @@ export function computeIdealTrim(
       poleToppingLift,
       poleCar,
     },
+    staysail: {
+      gsSheet: clamp(lerp(0.22, 0.84, Math.pow(upwindness, 0.75)), 0.18, 0.90),
+      gsHalyard: clamp(0.76 + windFactor * 0.20, 0.72, 0.96),
+      gsLead: clamp(lerp(0.55, 0.42, windFactor), 0.30, 0.72),
+    },
   };
 }
 
@@ -454,6 +483,7 @@ export function createInitialState(): AppState {
     mainUp: true,
     mainReef: 0,
     foresail,
+    staysailUp: false,
     asymCut: 'A2',
     symCut: 'S2',
     wingOnWing: false,
@@ -464,6 +494,7 @@ export function createInitialState(): AppState {
     main: ideal.main,
     genoa: ideal.genoa,
     spinnaker: ideal.spinnaker,
+    staysail: ideal.staysail,
     toggles: {
       stripes: true,
       telltales: true,
@@ -472,6 +503,12 @@ export function createInitialState(): AppState {
       flow: false,
       compass: true,
       darkMode: false,
+    },
+    collapsedPanels: {
+      main: false,
+      genoa: false,
+      spinnaker: false,
+      staysail: false,
     },
     highlightedLine: null,
     maneuver: {
@@ -702,12 +739,23 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     main,
     timeSec
   );
+  const staysailActive = state.staysailUp && state.foresail !== 'none';
+  const staysail = solveStaysail(
+    state,
+    staysailActive,
+    rig,
+    absTwaDeg,
+    awPrelim.absAwaDeg,
+    awPrelim.aws,
+    leewardSign
+  );
 
-  // 4. Combine efficiency & kinematics (accounting for reefs, genoa furler, and snuffer sock!)
+  // 4. Combine efficiency & kinematics (accounting for reefs, genoa furler, GS staysail, and snuffer sock!)
   const mainAreaMult = main.active ? main.hoistScale * main.footScale : 0;
   const genoaAreaMult = genoa.active ? Math.pow(genoa.furlScale, 1.15) : 0;
   const spinOpenFrac = spinnaker.active ? clamp(1 - spinnaker.snufferSock, 0, 1) : 0;
   const spinAreaMult = spinnaker.active ? spinOpenFrac * spinnaker.areaScale : 0;
+  const gsAreaMult = staysail.active ? 0.34 : 0;
 
   let effSum = 0;
   let weightSum = 0;
@@ -726,16 +774,31 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     effSum += spinnaker.efficiency * w;
     weightSum += w;
   }
+  if (staysail.active) {
+    const w = 0.24;
+    effSum += staysail.efficiency * w;
+    weightSum += w;
+  }
   const totalEfficiency = weightSum > 0 ? clamp(effSum / weightSum, 0.05, 1) : 0;
 
-  // Reefing/furling scales total driving power smoothly while preventing overpower drag in heavy wind
+  // Reefing/furling scales total driving power smoothly; GS adds a real reaching speed boost (TWA 55..138°)!
   const totalCanvasFactor = clamp(
-    mainAreaMult * 0.58 + genoaAreaMult * 0.48 + spinAreaMult * 0.65,
+    mainAreaMult * 0.58 + genoaAreaMult * 0.48 + spinAreaMult * 0.65 + gsAreaMult * 0.32,
     0.05,
-    1.25
+    1.28
   );
+  const gsSpeedBoost =
+    staysail.active
+      ? absTwaDeg >= 52 && absTwaDeg <= 142
+        ? 1 + 0.065 * staysail.efficiency
+        : 0.97
+      : 1.0;
   const heavyAirReefBonus = tws > 20 ? clamp(1 + (tws - 20) * 0.025 * (state.mainReef > 0 ? 1 : -0.4), 0.85, 1.15) : 1;
-  const speedEffMultiplier = (0.42 + 0.58 * totalEfficiency) * clamp(0.45 + 0.55 * totalCanvasFactor, 0.15, 1.12) * heavyAirReefBonus;
+  const speedEffMultiplier =
+    (0.42 + 0.58 * totalEfficiency) *
+    clamp(0.45 + 0.55 * totalCanvasFactor, 0.15, 1.14) *
+    heavyAirReefBonus *
+    gsSpeedBoost;
   const boatSpeedKnots = Math.max(0.2, polarBase * inIronsFactor * speedEffMultiplier);
   const awFinal = computeApparentWind(tws, signedTwaRad, boatSpeedKnots);
 
@@ -772,6 +835,13 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
       (1 - genoa.stallAmount * 0.45) *
       clamp(1 - genoa.blanketing * 0.85, 0.08, 1.0);
     whiteSailHeelMoment += genoaLat * genoaAreaCE * genoaPower;
+  }
+
+  if (staysail.active) {
+    const gsLat = Math.cos(degToRad(clamp(staysail.sheetingAngleDeg, 10, 86))) * liftDriveDecay;
+    const gsAreaCE = 0.22; // Lower center of effort inside foretriangle
+    const gsPower = clamp(1 - staysail.luffingAmount * 0.92, 0.04, 1.0) * (1 - staysail.stallAmount * 0.45);
+    whiteSailHeelMoment += gsLat * gsAreaCE * gsPower;
   }
 
   let spinHeelMoment = 0;
@@ -832,7 +902,7 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     rudderAngleRad = turnDir * degToRad(26) * bell;
   }
 
-  const diagnostics = buildDiagnostics(state, rig, main, genoa, spinnaker, absTwaDeg, awFinal.absAwaDeg);
+  const diagnostics = buildDiagnostics(state, rig, main, genoa, spinnaker, staysail, absTwaDeg, awFinal.absAwaDeg);
 
   return {
     tackSign,
@@ -852,6 +922,7 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     main,
     genoa,
     spinnaker,
+    staysail,
     diagnostics,
   };
 }
@@ -1627,12 +1698,104 @@ function solveSpinnaker(
   };
 }
 
+function solveStaysail(
+  state: AppState,
+  active: boolean,
+  rig: RigState,
+  absTwaDeg: number,
+  absAwaDeg: number,
+  aws: number,
+  leewardSign: 1 | -1
+): StaysailAeroState {
+  const gs = state.staysail;
+  const sideSign = leewardSign;
+  const stayMastT = rig.rigType === 'fractional' ? 0.72 : 0.78;
+  const tackLocal = getStaysailStayPoint(rig, 0, leewardSign);
+  const headLocal = getStaysailStayPoint(rig, 0.985, leewardSign);
+
+  const footLength = 3.25;
+  // GS sheets between tight reaching (~13°) and broad reaching (~58°)
+  const sheetAngleDeg = clamp(lerp(58, 12, gs.gsSheet) - (gs.gsLead - 0.5) * 4, 10, 62);
+  const sheetAngleRad = degToRad(sheetAngleDeg);
+  // High-cut reaching clew sits cleanly above deck/rail (~2.0..2.7m)
+  const clewY = lerp(2.65, 2.05, gs.gsSheet) - (gs.gsLead - 0.5) * 0.25;
+  const clewLocal: [number, number, number] = [
+    sideSign * Math.sin(sheetAngleRad) * footLength,
+    clewY,
+    tackLocal[2] + Math.cos(sheetAngleRad) * footLength,
+  ];
+  const leadZ = lerp(2.25, 0.85, gs.gsLead);
+  const leadPointLocal: [number, number, number] = [
+    sideSign * (BOAT_DIMS.jibTrackX + 0.24),
+    BOAT_DIMS.jibTrackY + 0.08,
+    leadZ,
+  ];
+
+  const windFactor = clamp((aws - 6) / 22, 0, 1);
+  const camberDepth = clamp(0.115 - gs.gsHalyard * 0.025 + (1 - gs.gsLead) * 0.015, 0.075, 0.165);
+  const draftPos = clamp(0.44 - gs.gsHalyard * 0.07 + windFactor * 0.03, 0.34, 0.52);
+  const twistDeg = clamp(lerp(22, 6, gs.gsSheet) + (0.5 - gs.gsLead) * 14, 3, 28);
+  const twistRad = degToRad(twistDeg);
+
+  const idealAoa = lerp(14, 24, clamp((absAwaDeg - 35) / 60, 0, 1));
+  const windwardTelltale: number[] = [];
+  const leewardTelltale: number[] = [];
+  const leechTelltale: number[] = [];
+  let luffSum = 0;
+  let stallSum = 0;
+  for (const v of [0.25, 0.52, 0.78]) {
+    const localChord = sheetAngleDeg + twistDeg * Math.pow(v, 1.1);
+    const localAoa = absAwaDeg - localChord;
+    if (localAoa < 8) {
+      windwardTelltale.push(-1);
+      leewardTelltale.push(1);
+      leechTelltale.push(-0.6);
+      luffSum += clamp((9 - localAoa) / 14, 0, 1);
+    } else if (localAoa > idealAoa + 11) {
+      windwardTelltale.push(1);
+      leewardTelltale.push(0);
+      leechTelltale.push(0);
+      stallSum += clamp((localAoa - (idealAoa + 10)) / 20, 0, 1);
+    } else {
+      windwardTelltale.push(1);
+      leewardTelltale.push(1);
+      leechTelltale.push(1);
+    }
+  }
+  const luffingAmount = clamp(luffSum / 3, 0, 1);
+  const stallAmount = clamp(stallSum / 3, 0, 1);
+  const deadRunPenalty = absTwaDeg > 145 ? clamp((absTwaDeg - 145) / 30, 0, 0.55) : 0;
+  const efficiency = active ? clamp(1 - luffingAmount * 0.62 - stallAmount * 0.40 - deadRunPenalty, 0.12, 1.0) : 0;
+
+  return {
+    active,
+    sideSign,
+    stayMastT,
+    tackLocal,
+    headLocal,
+    clewLocal,
+    leadPointLocal,
+    footLength,
+    camberDepth,
+    draftPos,
+    twistRad,
+    luffingAmount,
+    stallAmount,
+    efficiency,
+    sheetingAngleDeg: sheetAngleDeg,
+    windwardTelltale,
+    leewardTelltale,
+    leechTelltale,
+  };
+}
+
 function buildDiagnostics(
   state: AppState,
   rig: RigState,
   main: MainAeroState,
   genoa: GenoaAeroState,
   spinnaker: SpinnakerAeroState,
+  staysail: StaysailAeroState,
   absTwaDeg: number,
   absAwaDeg: number
 ): SailDiagnostic[] {
@@ -1761,6 +1924,23 @@ function buildDiagnostics(
     const sockTag = spinnaker.snufferSock > 0.04 ? ` • Sock ${Math.round(spinnaker.snufferSock * 100)}%` : '';
     const metrics = `${spinnaker.cutId} (${hoistLabel}) • Fill ${fillPct}% • Curl ${curlPct}%${sockTag}`;
     list.push({ sail: 'Spinnaker', status, summary, metrics });
+  }
+
+  if (staysail.active) {
+    let status: SailDiagnostic['status'] = 'optimal';
+    let summary = 'Inner slot filled — boosting reaching speed';
+    if (absTwaDeg > 148) {
+      status = 'warning';
+      summary = 'Deep run — drop GS so it doesn’t choke downwind flow';
+    } else if (staysail.luffingAmount > 0.35) {
+      status = 'alert';
+      summary = 'GS luffing — trim GS sheet or move lead forward';
+    } else if (staysail.stallAmount > 0.38) {
+      status = 'warning';
+      summary = 'GS over-trimmed — ease GS sheet or move lead aft';
+    }
+    const metrics = `Depth ${(staysail.camberDepth * 100).toFixed(1)}% @ ${(staysail.draftPos * 100).toFixed(0)}% • Twist ${radToDeg(staysail.twistRad).toFixed(0)}°`;
+    list.push({ sail: 'Genoa Staysail (GS)', status, summary, metrics });
   }
 
   return list;

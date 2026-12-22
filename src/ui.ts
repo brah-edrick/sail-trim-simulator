@@ -59,6 +59,7 @@ export function initUI(
   const kiteHoistWrap = document.getElementById('kite-hoist-wrap')!;
   const kiteHoistBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#kite-hoist-wrap .mini-seg'));
   const btnMainToggle = document.getElementById('btn-main-toggle') as HTMLButtonElement;
+  const btnGsToggle = document.getElementById('btn-gs-toggle') as HTMLButtonElement;
   const foresailBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#foresail-grid .plan-btn'));
 
   const posButtonsEl = document.getElementById('pos-buttons')!;
@@ -198,6 +199,7 @@ export function initUI(
     state.main = { ...ideal.main };
     state.genoa = { ...ideal.genoa };
     state.spinnaker = { ...ideal.spinnaker, useSnufferSock: keepSock, snufferSock: keepSockVal };
+    state.staysail = { ...ideal.staysail };
     syncSlidersFromState();
   };
 
@@ -244,15 +246,22 @@ export function initUI(
       const nextFore = btn.dataset.fore as ForesailType;
       state.foresail = nextFore;
       if (nextFore !== 'genoa') state.wingOnWing = false;
-      if (nextFore === 'none' && !state.mainUp) {
-        state.mainUp = true;
+      if (nextFore === 'none') {
+        state.staysailUp = false;
+        if (!state.mainUp) state.mainUp = true;
       }
-      // Automatically extend bowsprit if switching to Asym and bowsprit was off? Keep user choice, or enable nicely when coming from genoa
       ensureValidTwaForPlan(true);
       rebuildControls();
       actions.onStateChanged();
     });
   }
+
+  btnGsToggle.addEventListener('click', () => {
+    if (state.foresail === 'none') return;
+    state.staysailUp = !state.staysailUp;
+    rebuildControls();
+    actions.onStateChanged();
+  });
 
   btnAutoTrim.addEventListener('click', () => {
     applyIdealTrim();
@@ -439,6 +448,11 @@ export function initUI(
     btnMainToggle.classList.toggle('active', state.mainUp);
     foresailBtns.forEach((b) => b.classList.toggle('active', b.dataset.fore === state.foresail));
 
+    const hasHeadsail = state.foresail !== 'none';
+    if (!hasHeadsail) state.staysailUp = false;
+    btnGsToggle.classList.toggle('hidden', !hasHeadsail);
+    btnGsToggle.classList.toggle('active', hasHeadsail && state.staysailUp);
+
     const showKiteHoist = caps.spinnaker !== 'none' && state.rigType === 'fractional';
     kiteHoistWrap.classList.toggle('hidden', !showKiteHoist);
     kiteHoistBtns.forEach((b) => b.classList.toggle('active', b.dataset.hoist === state.kiteHoist));
@@ -458,10 +472,34 @@ export function initUI(
 
     controlsScrollEl.innerHTML = '';
 
+    // Helper: create a collapsible sail control group with persisted collapsed state!
+    const createCollapsibleGroup = (
+      panelKey: keyof AppState['collapsedPanels'],
+      title: string
+    ): { group: HTMLDivElement; body: HTMLDivElement } => {
+      const group = document.createElement('div');
+      group.className = `control-group${state.collapsedPanels[panelKey] ? ' collapsed' : ''}`;
+      const header = document.createElement('button');
+      header.type = 'button';
+      header.className = 'group-title';
+      header.innerHTML = `<span>${title}</span><span class="group-chevron">▾</span>`;
+      header.addEventListener('click', () => {
+        state.collapsedPanels[panelKey] = !state.collapsedPanels[panelKey];
+        group.classList.toggle('collapsed', state.collapsedPanels[panelKey]);
+        actions.onStateChanged();
+      });
+      const body = document.createElement('div');
+      body.className = 'group-body';
+      group.appendChild(header);
+      group.appendChild(body);
+      return { group, body };
+    };
+
     // 1. Mainsail & Standing Rig Group
-    const mainGroup = document.createElement('div');
-    mainGroup.className = 'control-group';
-    mainGroup.innerHTML = `<div class="group-title"><span>${caps.hasMain ? 'Mainsail & Rig Controls' : 'Standing Rig Controls'}</span></div>`;
+    const { group: mainGroup, body: mainBody } = createCollapsibleGroup(
+      'main',
+      caps.hasMain ? 'Mainsail & Rig Controls' : 'Standing Rig Controls'
+    );
 
     if (caps.hasMain) {
       // Reefing selector (Full / Reef 1 / Reef 2)
@@ -482,31 +520,32 @@ export function initUI(
           actions.onStateChanged();
         });
       });
-      mainGroup.appendChild(reefRow);
+      mainBody.appendChild(reefRow);
 
-      appendControlSlider(mainGroup, 'mainSheet', state.main.mainSheet, (v) => (state.main.mainSheet = v));
-      appendControlSlider(mainGroup, 'traveler', state.main.traveler, (v) => (state.main.traveler = v));
-      appendControlSlider(mainGroup, 'mainCunningham', state.main.mainCunningham, (v) => (state.main.mainCunningham = v));
-      appendControlSlider(mainGroup, 'mainHalyard', state.main.mainHalyard, (v) => (state.main.mainHalyard = v));
-      appendControlSlider(mainGroup, 'outhaul', state.main.outhaul, (v) => (state.main.outhaul = v));
-      appendControlSlider(mainGroup, 'boomVang', state.main.boomVang, (v) => (state.main.boomVang = v));
-      appendControlSlider(mainGroup, 'leechLine', state.main.leechLine, (v) => (state.main.leechLine = v));
+      appendControlSlider(mainBody, 'mainSheet', state.main.mainSheet, (v) => (state.main.mainSheet = v));
+      appendControlSlider(mainBody, 'traveler', state.main.traveler, (v) => (state.main.traveler = v));
+      appendControlSlider(mainBody, 'mainCunningham', state.main.mainCunningham, (v) => (state.main.mainCunningham = v));
+      appendControlSlider(mainBody, 'mainHalyard', state.main.mainHalyard, (v) => (state.main.mainHalyard = v));
+      appendControlSlider(mainBody, 'outhaul', state.main.outhaul, (v) => (state.main.outhaul = v));
+      appendControlSlider(mainBody, 'boomVang', state.main.boomVang, (v) => (state.main.boomVang = v));
+      appendControlSlider(mainBody, 'leechLine', state.main.leechLine, (v) => (state.main.leechLine = v));
     }
-    appendControlSlider(mainGroup, 'backstay', state.main.backstay, (v) => (state.main.backstay = v));
-    appendControlSlider(mainGroup, 'mastRake', state.main.mastRake, (v) => (state.main.mastRake = v));
+    appendControlSlider(mainBody, 'backstay', state.main.backstay, (v) => (state.main.backstay = v));
+    appendControlSlider(mainBody, 'mastRake', state.main.mastRake, (v) => (state.main.mastRake = v));
     controlsScrollEl.appendChild(mainGroup);
 
     // 2. Genoa / Headsail Group
     if (caps.hasGenoa) {
-      const genoaGroup = document.createElement('div');
-      genoaGroup.className = 'control-group';
-      genoaGroup.innerHTML = `<div class="group-title"><span>Genoa / Headsail Controls</span></div>`;
+      const { group: genoaGroup, body: genoaBody } = createCollapsibleGroup(
+        'genoa',
+        'Genoa / Headsail Controls'
+      );
 
-      appendControlSlider(genoaGroup, 'genoaFurler', state.genoa.furlAmount, (v) => (state.genoa.furlAmount = v));
-      appendControlSlider(genoaGroup, 'jibSheet', state.genoa.jibSheet, (v) => (state.genoa.jibSheet = v));
-      appendControlSlider(genoaGroup, 'jibCar', state.genoa.jibCar, (v) => (state.genoa.jibCar = v));
-      appendControlSlider(genoaGroup, 'jibHalyard', state.genoa.jibHalyard, (v) => (state.genoa.jibHalyard = v));
-      appendControlSlider(genoaGroup, 'jibCunningham', state.genoa.jibCunningham, (v) => (state.genoa.jibCunningham = v));
+      appendControlSlider(genoaBody, 'genoaFurler', state.genoa.furlAmount, (v) => (state.genoa.furlAmount = v));
+      appendControlSlider(genoaBody, 'jibSheet', state.genoa.jibSheet, (v) => (state.genoa.jibSheet = v));
+      appendControlSlider(genoaBody, 'jibCar', state.genoa.jibCar, (v) => (state.genoa.jibCar = v));
+      appendControlSlider(genoaBody, 'jibHalyard', state.genoa.jibHalyard, (v) => (state.genoa.jibHalyard = v));
+      appendControlSlider(genoaBody, 'jibCunningham', state.genoa.jibCunningham, (v) => (state.genoa.jibCunningham = v));
 
       // Optional Inhauler toggle + slider
       const inLabel = document.createElement('label');
@@ -521,9 +560,9 @@ export function initUI(
         rebuildControls();
         actions.onStateChanged();
       });
-      genoaGroup.appendChild(inLabel);
+      genoaBody.appendChild(inLabel);
       appendControlSlider(
-        genoaGroup,
+        genoaBody,
         'inhauler',
         state.genoa.inhauler,
         (v) => (state.genoa.inhauler = v),
@@ -543,9 +582,9 @@ export function initUI(
         rebuildControls();
         actions.onStateChanged();
       });
-      genoaGroup.appendChild(outLabel);
+      genoaBody.appendChild(outLabel);
       appendControlSlider(
-        genoaGroup,
+        genoaBody,
         'outhauler',
         state.genoa.outhauler,
         (v) => (state.genoa.outhauler = v),
@@ -555,10 +594,8 @@ export function initUI(
       controlsScrollEl.appendChild(genoaGroup);
     }
 
-    // 3. Spinnaker Group (Adapts lines + A1-A4 / S1-S4 cut selector + Snuffer Sock!)
+    // 3. Spinnaker Group (Adapts lines + A1-A4 / S1-S4 cut selector + optional Snuffer Sock!)
     if (caps.spinnaker !== 'none') {
-      const spinGroup = document.createElement('div');
-      spinGroup.className = 'control-group';
       const titleMap = {
         asym: state.bowsprit ? 'Asymmetric Spinnaker (Bowsprit)' : 'Asymmetric Spinnaker (Stemhead)',
         sym: 'Symmetric Spinnaker (Pole)',
@@ -568,7 +605,10 @@ export function initUI(
       const cuts = isSym ? Object.values(SYM_CUTS) : Object.values(ASYM_CUTS);
       const activeCutId = isSym ? state.symCut : state.asymCut;
 
-      spinGroup.innerHTML = `<div class="group-title"><span>${titleMap[caps.spinnaker]}</span></div>`;
+      const { group: spinGroup, body: spinBody } = createCollapsibleGroup(
+        'spinnaker',
+        titleMap[caps.spinnaker]
+      );
 
       // A1-A4 / S1-S4 Sail Cut Selector with live cloth color dots
       const cutRow = document.createElement('div');
@@ -589,13 +629,13 @@ export function initUI(
         });
         cutRow.appendChild(btn);
       }
-      spinGroup.appendChild(cutRow);
+      spinBody.appendChild(cutRow);
 
       const cutDescEl = document.createElement('div');
       cutDescEl.className = 'cut-desc';
       const activeSpec = isSym ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
       cutDescEl.textContent = `${activeSpec.label} — ${activeSpec.shortDesc}`;
-      spinGroup.appendChild(cutDescEl);
+      spinBody.appendChild(cutDescEl);
 
       // Optional Snuffer Sock toggle + slider (disabled by default to keep foredeck lines clean!)
       const sockLabel = document.createElement('label');
@@ -609,29 +649,41 @@ export function initUI(
         rebuildControls();
         actions.onStateChanged();
       });
-      spinGroup.appendChild(sockLabel);
+      spinBody.appendChild(sockLabel);
       if (state.spinnaker.useSnufferSock) {
-        appendControlSlider(spinGroup, 'spinSnuffer', state.spinnaker.snufferSock, (v) => (state.spinnaker.snufferSock = v));
+        appendControlSlider(spinBody, 'spinSnuffer', state.spinnaker.snufferSock, (v) => (state.spinnaker.snufferSock = v));
       }
-      appendControlSlider(spinGroup, 'spinSheet', state.spinnaker.spinSheet, (v) => (state.spinnaker.spinSheet = v));
+      appendControlSlider(spinBody, 'spinSheet', state.spinnaker.spinSheet, (v) => (state.spinnaker.spinSheet = v));
 
       if (caps.spinnaker === 'sym' || caps.spinnaker === 'asym_pole') {
-        appendControlSlider(spinGroup, 'spinGuy', state.spinnaker.spinGuy, (v) => (state.spinnaker.spinGuy = v));
+        appendControlSlider(spinBody, 'spinGuy', state.spinnaker.spinGuy, (v) => (state.spinnaker.spinGuy = v));
       }
       if (caps.spinnaker === 'asym' || caps.spinnaker === 'asym_pole') {
-        appendControlSlider(spinGroup, 'spinTackLine', state.spinnaker.spinTackLine, (v) => (state.spinnaker.spinTackLine = v));
+        appendControlSlider(spinBody, 'spinTackLine', state.spinnaker.spinTackLine, (v) => (state.spinnaker.spinTackLine = v));
       }
 
-      appendControlSlider(spinGroup, 'spinHalyard', state.spinnaker.spinHalyard, (v) => (state.spinnaker.spinHalyard = v));
-      appendControlSlider(spinGroup, 'spinTwingSheet', state.spinnaker.spinTwingSheet, (v) => (state.spinnaker.spinTwingSheet = v));
+      appendControlSlider(spinBody, 'spinHalyard', state.spinnaker.spinHalyard, (v) => (state.spinnaker.spinHalyard = v));
+      appendControlSlider(spinBody, 'spinTwingSheet', state.spinnaker.spinTwingSheet, (v) => (state.spinnaker.spinTwingSheet = v));
 
       if (caps.spinnaker === 'sym' || caps.spinnaker === 'asym_pole') {
-        appendControlSlider(spinGroup, 'spinTwingGuy', state.spinnaker.spinTwingGuy, (v) => (state.spinnaker.spinTwingGuy = v));
-        appendControlSlider(spinGroup, 'poleToppingLift', state.spinnaker.poleToppingLift, (v) => (state.spinnaker.poleToppingLift = v));
-        appendControlSlider(spinGroup, 'poleCar', state.spinnaker.poleCar, (v) => (state.spinnaker.poleCar = v));
+        appendControlSlider(spinBody, 'spinTwingGuy', state.spinnaker.spinTwingGuy, (v) => (state.spinnaker.spinTwingGuy = v));
+        appendControlSlider(spinBody, 'poleToppingLift', state.spinnaker.poleToppingLift, (v) => (state.spinnaker.poleToppingLift = v));
+        appendControlSlider(spinBody, 'poleCar', state.spinnaker.poleCar, (v) => (state.spinnaker.poleCar = v));
       }
 
       controlsScrollEl.appendChild(spinGroup);
+    }
+
+    // 4. Genoa Staysail (GS) Group (when GS is hoisted alongside a headsail/kite!)
+    if (hasHeadsail && state.staysailUp) {
+      const { group: gsGroup, body: gsBody } = createCollapsibleGroup(
+        'staysail',
+        'Genoa Staysail (GS) Controls'
+      );
+      appendControlSlider(gsBody, 'gsSheet', state.staysail.gsSheet, (v) => (state.staysail.gsSheet = v));
+      appendControlSlider(gsBody, 'gsHalyard', state.staysail.gsHalyard, (v) => (state.staysail.gsHalyard = v));
+      appendControlSlider(gsBody, 'gsLead', state.staysail.gsLead, (v) => (state.staysail.gsLead = v));
+      controlsScrollEl.appendChild(gsGroup);
     }
   }
 
@@ -663,6 +715,9 @@ export function initUI(
       spinTwingGuy: state.spinnaker.spinTwingGuy,
       poleToppingLift: state.spinnaker.poleToppingLift,
       poleCar: state.spinnaker.poleCar,
+      gsSheet: state.staysail.gsSheet,
+      gsHalyard: state.staysail.gsHalyard,
+      gsLead: state.staysail.gsLead,
     };
 
     for (const [id, val] of Object.entries(mapVals)) {
@@ -755,7 +810,9 @@ export function initUI(
     if (lastScanFrame % 5 === 0) {
       const hl = state.highlightedLine;
       const hlGroup = hl ? CONTROL_METADATA[hl].group : null;
-      if ((hlGroup === 'spinnaker' || (!phys.main.active && phys.spinnaker.active)) && live.spinProfiles.length) {
+      if (hlGroup === 'staysail' && live.staysailProfiles.length) {
+        renderVsparsScan('Staysail (GS)', live.staysailProfiles);
+      } else if ((hlGroup === 'spinnaker' || (!phys.main.active && phys.spinnaker.active)) && live.spinProfiles.length) {
         renderVsparsScan(`${phys.spinnaker.cutId} Kite`, live.spinProfiles);
       } else if ((hlGroup === 'genoa' || (!phys.main.active && phys.genoa.active)) && live.genoaProfiles.length) {
         renderVsparsScan('Genoa', live.genoaProfiles);
@@ -804,6 +861,14 @@ export function initUI(
         return {
           ...d,
           metrics: `${furlTag}Depth ${mid.depthPct.toFixed(1)}% @ ${mid.draftPosPct.toFixed(0)}% • Twist ${tw.toFixed(0)}°`,
+        };
+      }
+      if (d.sail === 'Genoa Staysail (GS)' && live.staysailProfiles.length >= 3) {
+        const mid = live.staysailProfiles[1];
+        const tw = Math.max(0, live.staysailProfiles[2].chordAngleDeg - live.staysailProfiles[0].chordAngleDeg);
+        return {
+          ...d,
+          metrics: `Depth ${mid.depthPct.toFixed(1)}% @ ${mid.draftPosPct.toFixed(0)}% • Twist ${tw.toFixed(0)}°`,
         };
       }
       if (d.sail === 'Spinnaker' && live.spinProfiles.length >= 2) {

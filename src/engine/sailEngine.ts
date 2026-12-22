@@ -6,6 +6,7 @@ import {
   getForestayPoint,
   getMainClewT,
   getMastPoint,
+  getStaysailStayPoint,
   lerp,
 } from '../physics';
 import {
@@ -30,9 +31,11 @@ export interface LiveSailTelemetry {
   mainProfiles: SailSliceProfile[];
   genoaProfiles: SailSliceProfile[];
   spinProfiles: SailSliceProfile[];
+  staysailProfiles: SailSliceProfile[];
   mainTotals: ClothAeroTotals;
   genoaTotals: ClothAeroTotals;
   spinTotals: ClothAeroTotals;
+  staysailTotals: ClothAeroTotals;
   /** Real simulated corner coordinates so 3D control lines attach directly to the cloth! */
   mainHead: [number, number, number];
   mainClew: [number, number, number];
@@ -41,6 +44,8 @@ export interface LiveSailTelemetry {
   spinHead: [number, number, number];
   spinTack: [number, number, number];
   spinClew: [number, number, number];
+  staysailHead: [number, number, number];
+  staysailClew: [number, number, number];
   /** Physics-derived telltale states (+1 attached, 0 stalled, -1 luffing) */
   mainLeechTelltales: number[];
   genoaWindTelltales: number[];
@@ -48,6 +53,9 @@ export interface LiveSailTelemetry {
   genoaLeechTelltales: number[];
   spinLuffTelltales: number[];
   spinLeechTelltales: number[];
+  gsWindTelltales: number[];
+  gsLeeTelltales: number[];
+  gsLeechTelltales: number[];
   /** Physics-derived real boat speed & signed 3D aerodynamic roll angle */
   aeroEfficiency: number;
   aeroHeelDeg: number;
@@ -62,6 +70,8 @@ export const GENOA_SIM_U = 14;
 export const GENOA_SIM_V = 20;
 export const SPIN_SIM_U = 18;
 export const SPIN_SIM_V = 20;
+export const STAYSAIL_SIM_U = 12;
+export const STAYSAIL_SIM_V = 16;
 
 function evalAirfoil(u: number, draftPos: number): number {
   const x = clamp(u, 0, 1);
@@ -78,10 +88,12 @@ export class SailPhysicsEngine {
   readonly mainSim: SailClothSim;
   readonly genoaSim: SailClothSim;
   readonly spinSim: SailClothSim;
+  readonly staysailSim: SailClothSim;
 
   private lastMainCutKey = '';
   private lastGenoaCutKey = '';
   private lastSpinCutKey = '';
+  private lastStaysailCutKey = '';
   private lastTackSign: 1 | -1 = 1;
 
   // Smoothed 3D aerodynamic roll angle (models hull roll inertia responding to real 3D sail force vectors!)
@@ -146,13 +158,32 @@ export class SailPhysicsEngine {
       leechEdgeCompliance: 0.000022,
     });
 
+    // 4. Genoa Staysail (GS): Light-medium crisp laminate inner staysail
+    this.staysailSim = new SailClothSim({
+      kind: 'genoa',
+      segU: STAYSAIL_SIM_U,
+      segV: STAYSAIL_SIM_V,
+      arealDensityKgM2: 0.21,
+      velDamp: 0.974,
+      aeroLoadScale: 1.05,
+      warpCompliance: 0.000014,
+      weftCompliance: 0.000014,
+      shearCompliance: 0.00038,
+      bendCompliance: 0.0018,
+      enableLra: true,
+      lraCompliance: 0.000012,
+      leechEdgeCompliance: 0.000028,
+    });
+
     this.telemetry = {
       mainProfiles: [],
       genoaProfiles: [],
       spinProfiles: [],
+      staysailProfiles: [],
       mainTotals: this.mainSim.totals,
       genoaTotals: this.genoaSim.totals,
       spinTotals: this.spinSim.totals,
+      staysailTotals: this.staysailSim.totals,
       mainHead: [0, 14, -0.7],
       mainClew: [0, 2.3, 3.7],
       genoaHead: [0, 12, -0.7],
@@ -160,12 +191,17 @@ export class SailPhysicsEngine {
       spinHead: [0, 14, -0.7],
       spinTack: [0, 1.5, -7.4],
       spinClew: [-2.5, 2.5, -2.0],
+      staysailHead: [0, 10.2, -0.7],
+      staysailClew: [-1.3, 2.3, -0.4],
       mainLeechTelltales: [1, 1, 1, 1],
       genoaWindTelltales: [1, 1, 1],
       genoaLeeTelltales: [1, 1, 1],
       genoaLeechTelltales: [1, 1, 1],
       spinLuffTelltales: [1, 1, 1],
       spinLeechTelltales: [1, 1, 1],
+      gsWindTelltales: [1, 1, 1],
+      gsLeeTelltales: [1, 1, 1],
+      gsLeechTelltales: [1, 1, 1],
       aeroEfficiency: 0.9,
       aeroHeelDeg: 14,
       aeroRollRad: 0,
@@ -242,6 +278,13 @@ export class SailPhysicsEngine {
       this.stepSpinnaker(dt, state, phys, windCtx, tackChanged);
     } else {
       this.telemetry.spinProfiles = [];
+    }
+
+    // --- 3b. GENOA STAYSAIL (GS) CLOTH SIMULATION ---
+    if (phys.staysail.active) {
+      this.stepStaysail(dt, state, phys, windCtx, tackChanged);
+    } else {
+      this.telemetry.staysailProfiles = [];
     }
 
     // --- 4. AGGREGATE REAL PHYSICS TELEMETRY & TELLTALES ---
@@ -959,6 +1002,139 @@ export class SailPhysicsEngine {
     this.telemetry.spinClew = this.spinSim.totals.clewPos;
   }
 
+  private stepStaysail(
+    dt: number,
+    state: AppState,
+    phys: PhysicsOutput,
+    windCtx: ReturnType<typeof buildWindFieldContext>,
+    tackChanged: boolean
+  ): void {
+    const gs = phys.staysail;
+    const rig = phys.rig;
+    const side = gs.sideSign;
+    const cutKey = `${rig.rigType}_gs`;
+
+    const evalCutShape = (u: number, v: number, useCurrent: boolean): [number, number, number] => {
+      const refRig = useCurrent ? rig : { ...rig, forestaySag: 0.05 };
+      const luff = getStaysailStayPoint(refRig, v * 0.985, phys.leewardSign);
+      const head = getStaysailStayPoint(refRig, 0.985, phys.leewardSign);
+      const clew = useCurrent
+        ? gs.clewLocal
+        : [side * gs.footLength * 0.36, 2.35, -3.45 + gs.footLength * 0.90];
+      const lx = lerp(clew[0], head[0], Math.pow(v, 0.96));
+      const ly = lerp(clew[1], head[1], Math.pow(v, 0.96));
+      const lz = lerp(clew[2], head[2], Math.pow(v, 0.96));
+
+      const chX = lx - luff[0];
+      const chZ = lz - luff[2];
+      const hLen = Math.hypot(chX, chZ) || 1;
+      const nx = (side * chZ) / hLen;
+      const nz = (-side * chX) / hLen;
+      const depth = 0.075 * hLen * (1 - 0.16 * v * v);
+      const off = evalAirfoil(u, 0.40) * depth;
+
+      return [
+        luff[0] + chX * u + nx * off,
+        luff[1] + (ly - luff[1]) * u,
+        luff[2] + chZ * u + nz * off,
+      ];
+    };
+
+    let needWarmup = false;
+    if (cutKey !== this.lastStaysailCutKey) {
+      this.lastStaysailCutKey = cutKey;
+      this.staysailSim.buildFromCut((u, v) => evalCutShape(u, v, false), true);
+      this.staysailSim.teleportToCut((u, v) => evalCutShape(u, v, true));
+      needWarmup = true;
+    } else if (tackChanged) {
+      this.staysailSim.teleportToCut((u, v) => evalCutShape(u, v, true));
+      needWarmup = true;
+    }
+
+    this.staysailSim.luffTapeScale = lerp(1.04, 0.985, state.staysail.gsHalyard);
+    this.staysailSim.leechTapeScale = lerp(1.03, 0.97, state.staysail.gsLead);
+    this.staysailSim.footTapeScale = lerp(0.978, 1.032, state.staysail.gsLead);
+
+    const pins: PinConstraint[] = [];
+    for (let iv = 0; iv <= STAYSAIL_SIM_V; iv++) {
+      const v = iv / STAYSAIL_SIM_V;
+      const sp = getStaysailStayPoint(rig, v * 0.985, phys.leewardSign);
+      pins.push({
+        nodeIndex: this.staysailSim.nodeIndex(0, iv),
+        x: sp[0],
+        y: sp[1],
+        z: sp[2],
+        weight: 1.0,
+      });
+    }
+    const gsHeadPt = getStaysailStayPoint(rig, 0.985, phys.leewardSign);
+    for (let iu = 1; iu <= STAYSAIL_SIM_U; iu++) {
+      pins.push({
+        nodeIndex: this.staysailSim.nodeIndex(iu, STAYSAIL_SIM_V),
+        x: gsHeadPt[0],
+        y: gsHeadPt[1],
+        z: gsHeadPt[2] + (iu / STAYSAIL_SIM_U) * 0.05,
+        weight: 1.0,
+      });
+    }
+
+    const tethers: RopeTether[] = [];
+    const clewIdx = this.staysailSim.nodeIndex(STAYSAIL_SIM_U, 0);
+    const lead = gs.leadPointLocal;
+    const sheetLen = Math.max(
+      0.5,
+      Math.hypot(gs.clewLocal[0] - lead[0], gs.clewLocal[1] - lead[1], gs.clewLocal[2] - lead[2])
+    );
+    tethers.push({
+      nodeIndex: clewIdx,
+      ax: lead[0],
+      ay: lead[1],
+      az: lead[2],
+      maxLength: sheetLen,
+      compliance: 0.00014,
+    });
+
+    const baseGsWeight = lerp(0.06, 0.18, state.staysail.gsSheet);
+    for (let iv = 1; iv < STAYSAIL_SIM_V; iv++) {
+      const vFrac = iv / STAYSAIL_SIM_V;
+      const luffPt = getStaysailStayPoint(rig, vFrac * 0.985, phys.leewardSign);
+      const baseX = lerp(gs.clewLocal[0], gsHeadPt[0], Math.pow(vFrac, 0.96));
+      const baseY = lerp(gs.clewLocal[1], gsHeadPt[1], Math.pow(vFrac, 0.96));
+      const baseZ = lerp(gs.clewLocal[2], gsHeadPt[2], Math.pow(vFrac, 0.96));
+      const chX = baseX - luffPt[0];
+      const chZ = baseZ - luffPt[2];
+      const tw = side * gs.twistRad * Math.pow(vFrac, 1.15);
+      const cosT = Math.cos(tw), sinT = Math.sin(tw);
+      const env = Math.pow(Math.sin(Math.PI * vFrac), 0.6);
+      pins.push({
+        nodeIndex: this.staysailSim.nodeIndex(STAYSAIL_SIM_U, iv),
+        x: luffPt[0] + (chX * cosT + chZ * sinT),
+        y: baseY,
+        z: luffPt[2] + (-chX * sinT + chZ * cosT),
+        weight: baseGsWeight * env,
+      });
+    }
+
+    this.staysailSim.resolveCollision = (pos, i3, iu, _iv, _u, v) => {
+      if (iu === 0) return;
+      if (pos[i3 + 1] < BOAT_DIMS.deckY + 0.34) pos[i3 + 1] = BOAT_DIMS.deckY + 0.34;
+      const mastPt = getMastPoint(rig, clamp((pos[i3 + 1] - rig.mastBaseY) / rig.mastHeight, 0, 1));
+      const rM = Math.hypot(pos[i3] - mastPt[0], pos[i3 + 2] - mastPt[2]);
+      if (rM < 0.22 && v < 0.94) pos[i3] = mastPt[0] + side * 0.22;
+    };
+
+    if (needWarmup) {
+      for (let w = 0; w < 20; w++) {
+        this.staysailSim.step(0.016, windCtx, pins, tethers, 6);
+      }
+    } else {
+      this.staysailSim.step(dt, windCtx, pins, tethers, 7);
+    }
+
+    this.telemetry.staysailHead = this.staysailSim.totals.headPos;
+    this.telemetry.staysailClew = this.staysailSim.totals.clewPos;
+  }
+
   private updateTelemetryAndTelltales(phys: PhysicsOutput): void {
     const t = this.telemetry;
 
@@ -972,6 +1148,9 @@ export class SailPhysicsEngine {
         : [];
     t.spinProfiles = phys.spinnaker.active
       ? this.spinSim.scanHorizontalProfiles([0.25, 0.50, 0.75], phys.leewardSign)
+      : [];
+    t.staysailProfiles = phys.staysail.active
+      ? this.staysailSim.scanHorizontalProfiles([0.26, 0.52, 0.76], phys.staysail.sideSign)
       : [];
 
     // 2. Real physics-driven telltales read straight from local cloth triangle aerodynamics!
@@ -1012,6 +1191,21 @@ export class SailPhysicsEngine {
       );
       t.spinLeechTelltales = heights.map((v) =>
         mapFlowToRibbon(this.spinSim.sampleFlowState(0.94, v))
+      );
+    }
+
+    if (phys.staysail.active) {
+      const heights = [0.24, 0.50, 0.76];
+      t.gsWindTelltales = heights.map((v) => {
+        const f = this.staysailSim.sampleFlowState(0.18, v);
+        return f < -0.25 ? -1 : f < -1.4 ? 0 : 1;
+      });
+      t.gsLeeTelltales = heights.map((v) => {
+        const f = this.staysailSim.sampleFlowState(0.18, v);
+        return f > -0.25 && f < 0.45 ? 0 : f < -1.4 ? 0 : 1;
+      });
+      t.gsLeechTelltales = heights.map((v) =>
+        mapFlowToRibbon(this.staysailSim.sampleFlowState(0.95, v))
       );
     }
 
@@ -1061,6 +1255,16 @@ export class SailPhysicsEngine {
       effSum += st.avgEfficiency * sw;
       wSum += sw;
       totalHeelMomNm += (st.heelMomentNm / 2.15) * liveSpinFill;
+    }
+    if (phys.staysail.active) {
+      const gst = this.staysailSim.totals;
+      const gsAttach =
+        clamp(1 - gst.luffingFrac * 1.15, 0, 1) *
+        clamp(1 - gst.shadowFrac * 1.05, 0, 1) *
+        clamp(1 - gst.stallFrac * 0.55, 0.25, 1);
+      effSum += gst.avgEfficiency * 0.22;
+      wSum += 0.22;
+      totalHeelMomNm += (gst.heelMomentNm / 1.05) * gsAttach;
     }
     t.spinFillFactor = liveSpinFill;
     t.aeroEfficiency = wSum > 0 ? clamp(effSum / wSum, 0.08, 1.0) : 0;
