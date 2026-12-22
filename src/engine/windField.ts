@@ -212,8 +212,8 @@ export function sampleLocalWind(
         vz = nvz;
         shadowFactor = Math.max(shadowFactor, chokeAmt * 0.56);
       } else if (slotProximity > 0.05) {
-        // Clean open mainsail induces mild favorable upwash (+2.5° lift) ahead of the mast!
-        const liftRad = -ctx.tackSign * degToRad(2.5 * slotProximity);
+        // Clean open mainsail induces favorable upwash (+3.5° lift, rotating AWA slightly aft ahead of mast!)
+        const liftRad = ctx.tackSign * degToRad(3.5 * slotProximity);
         const cL = Math.cos(liftRad), sL = Math.sin(liftRad);
         const nvx = vx * cL - vz * sL;
         const nvz = vx * sL + vz * cL;
