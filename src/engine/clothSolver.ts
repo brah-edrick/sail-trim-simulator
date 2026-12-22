@@ -117,6 +117,14 @@ export class SailClothSim {
   readonly vertexShadow: Float32Array;
   readonly vertexAoADeg: Float32Array;
 
+  // 2D Elliptic Internal Spinnaker Cavity Pressure & Tangential Flow Field (Viola & Flay two-sided pressure model):
+  // Models Pascal pressure equalization & cross-canopy internal airflow inside the concave spinnaker dome!
+  readonly cavityCpField: Float32Array;
+  readonly cavityFlowU: Float32Array;
+  readonly cavityFlowV: Float32Array;
+  private readonly cavityRamSrc: Float32Array;
+  private readonly cavityExposed: Float32Array;
+
   // Triangle index list (matches Three.js grid BufferGeometry!)
   readonly indices: Uint16Array;
   readonly triCount: number;
@@ -181,6 +189,12 @@ export class SailClothSim {
     this.vertexPressure = new Float32Array(this.nodeCount);
     this.vertexShadow = new Float32Array(this.nodeCount);
     this.vertexAoADeg = new Float32Array(this.nodeCount);
+
+    this.cavityCpField = new Float32Array(this.nodeCount);
+    this.cavityFlowU = new Float32Array(this.nodeCount);
+    this.cavityFlowV = new Float32Array(this.nodeCount);
+    this.cavityRamSrc = new Float32Array(this.nodeCount);
+    this.cavityExposed = new Float32Array(this.nodeCount);
 
     this.triCount = this.segU * this.segV * 2;
     this.indices = new Uint16Array(this.triCount * 3);
@@ -1053,27 +1067,32 @@ export class SailClothSim {
 
     const isDownwindDrag = windCtx.absTwaDeg > 122;
 
-    // 1b. Internal Spinnaker Cavity Flow Model:
-    // Once wind is caught inside the concave spinnaker bowl, air decelerates into a pressurized
-    // stagnation pocket (uStag, vStag) and radiates outward in 3D along the concave inner nylon
-    // toward the escaping edges (predominantly aft out the leech when reaching; radially out all
-    // 4 edges—luff, leech, head, arched foot—when deep running; or swirling in an aft recirculation
-    // pocket if the leech exit is choked by over-trimming!).
+    // 1b. 2D Elliptic Internal Spinnaker Cavity Pressure & Cross-Flow Solver:
+    // Grounded in Viola & Flay (Univ. of Auckland wind-tunnel & full-scale pressure-tap studies)
+    // and Aubin et al. (2021 URANS spinnaker aerodynamics):
+    // - Total spinnaker inflation is the two-sided pressure difference ΔP = P_in(u,v) - P_out(u,v).
+    // - Inside the connected concave bowl, clean air striking the exposed windward/pole half builds
+    //   a stagnation pocket that EQUALIZES LATERALLY across the concave interior via 2D pressure
+    //   diffusion (∇²P_in + k_src(P_ram - P_in) - k_vent P_in = 0), driving an internal cross-canopy
+    //   jet (-∇P_in) that keeps the leeward half behind the mainsail pressurized and full!
+    // - Only when BOTH halves are blanketed (zero clean capture area feeding the cavity) or when
+    //   luff curl vents the open luff edge (spinLuffLeak) does internal pressure collapse across the sail.
     let spinRunBlend = 0;
     let spinStagU = 0.35;
     let spinStagV = 0.50;
     let spinCavityCp = 0;
     let spinLeechChoke = 0;
     let spinLuffLeak = 0;
+    const freeAx = -windCtx.twsMs * Math.sin(windCtx.signedTwaRad);
+    const freeAz = windCtx.twsMs * Math.cos(windCtx.signedTwaRad) + windCtx.boatSpeedMs;
+    const freeSpdSq = Math.max(0.25, freeAx * freeAx + freeAz * freeAz);
+    const qFree = 0.5 * AIR_DENSITY * freeSpdSq;
 
     if (this.kind === 'spinnaker') {
       spinRunBlend = clamp((windCtx.absTwaDeg - 102) / 56, 0, 1);
-      spinStagU = lerp(0.24, 0.50, spinRunBlend);
-      spinStagV = lerp(0.46, 0.55, spinRunBlend);
 
       let bowlDepthSum = 0;
       let inflowSum = 0;
-      let shadowEstSum = 0;
       let curlLeakSum = 0;
       let hookSum = 0;
       let nRows = 0;
@@ -1092,7 +1111,7 @@ export class SailClothSim {
         bowlDepthSum += clamp(bulge / chLen, 0, 0.48);
 
         inflowSum += clamp(Math.sin((stripAoADeg[iv] * Math.PI) / 180), 0, 1);
-        // Real spinnaker luff-leak sensitivity: once chord AoA drops below ~18-20° on a cambered nylon kite
+        // Real spinnaker luff-leak sensitivity: once chord AoA drops below ~16-22° on a cambered nylon kite
         // (or leading-edge entry turns past the wind), air spills out the curling luff & vents the cavity!
         const aoaLeak = clamp((16.5 - stripAoADeg[iv]) / 8.0, 0, 1);
         const entryLeak =
@@ -1101,42 +1120,161 @@ export class SailClothSim {
             : 0;
         curlLeakSum += Math.max(aoaLeak, entryLeak);
         hookSum += stripLeechHook[iv];
-
-        sampleLocalWind(windCtx, 'spinnaker', this.pos[iM], this.pos[iM + 1], this.pos[iM + 2], wSample);
-        shadowEstSum += wSample.shadowFactor;
         nRows++;
       }
 
-      if (nRows > 0) {
-        const avgBowl = bowlDepthSum / nRows;
-        const avgInflow = inflowSum / nRows;
-        const avgShadow = shadowEstSum / nRows;
-        spinLuffLeak = curlLeakSum / nRows;
-        const avgHook = hookSum / nRows;
+      const avgBowl = nRows > 0 ? bowlDepthSum / nRows : 0.18;
+      const avgHook = nRows > 0 ? hookSum / nRows : 0;
+      spinLuffLeak = nRows > 0 ? curlLeakSum / nRows : 0;
+      const captureFactor = clamp(avgBowl / 0.19, 0.28, 1.25);
+      const luffRetention = clamp(1 - spinLuffLeak * 1.48, 0, 1);
 
-        // Cavity pressurization rises with bowl capture & wind inflow, and vents/dumps rapidly when luff curls!
-        const captureFactor = clamp(avgBowl / 0.20, 0.25, 1.25);
-        const ventRetention = clamp(1 - spinLuffLeak * 1.45 - avgShadow * 0.92, 0, 1);
-        spinCavityCp = clamp(0.42 * captureFactor * (0.35 + 0.65 * avgInflow) * ventRetention, 0, 0.48);
+      // Over-sheeting leech-exit choke: triggers cleanly whenever sheeted significantly tighter than optimal for AWA!
+      const awaEstDeg = Math.abs(
+        (Math.atan2(
+          windCtx.twsMs * Math.sin(windCtx.signedTwaRad),
+          windCtx.twsMs * Math.cos(windCtx.signedTwaRad) + windCtx.boatSpeedMs
+        ) *
+          180) /
+          Math.PI
+      );
+      const optimalSheet = clamp(lerp(0.84, 0.36, clamp((awaEstDeg - 46) / 112, 0, 1)), 0.30, 0.86);
+      const sheetChoke = clamp((windCtx.spinSheetTightness - (optimalSheet + 0.11)) * 3.8, 0, 1);
+      const extremeHook = clamp((avgHook - 0.45) * 2.2, 0, 1);
+      spinLeechChoke = clamp((sheetChoke * 0.90 + extremeHook * 0.30) * (1 - spinRunBlend * 0.25), 0, 1);
 
-        // Over-sheeting leech-exit choke: triggers cleanly whenever sheeted significantly tighter than optimal for AWA!
-        const awaEstDeg = Math.abs(
-          (Math.atan2(
-            windCtx.twsMs * Math.sin(windCtx.signedTwaRad),
-            windCtx.twsMs * Math.cos(windCtx.signedTwaRad) + windCtx.boatSpeedMs
-          ) *
-            180) /
-            Math.PI
-        );
-        const optimalSheet = clamp(lerp(0.84, 0.36, clamp((awaEstDeg - 46) / 112, 0, 1)), 0.30, 0.86);
-        const sheetChoke = clamp((windCtx.spinSheetTightness - (optimalSheet + 0.11)) * 3.8, 0, 1);
-        const extremeHook = clamp((avgHook - 0.45) * 2.2, 0, 1);
-        spinLeechChoke = clamp((sheetChoke * 0.90 + extremeHook * 0.30) * (1 - spinRunBlend * 0.25), 0, 1);
+      // Step 1b-i: Sample 3D ram-pressure inflow source across EVERY node of the concave canopy!
+      let stagW = 0;
+      let stagUSum = 0;
+      let stagVSum = 0;
+      for (let iv = 0; iv < this.rows; iv++) {
+        const vFrac = iv / this.segV;
+        const rowInflow = clamp(Math.sin((stripAoADeg[iv] * Math.PI) / 180), 0, 1);
+        const inSock = vFrac > this.snuffBottomV - 0.02;
+        for (let iu = 0; iu < this.cols; iu++) {
+          const idx = iv * this.cols + iu;
+          if (inSock) {
+            this.cavityRamSrc[idx] = 0;
+            this.cavityExposed[idx] = 0;
+            this.cavityCpField[idx] = 0;
+            continue;
+          }
+          const i3 = idx * 3;
+          sampleLocalWind(windCtx, 'spinnaker', this.pos[i3], this.pos[i3 + 1], this.pos[i3 + 2], wSample);
+          const locSpdSq = wSample.vx * wSample.vx + wSample.vz * wSample.vz;
+          const locQRatio = clamp(locSpdSq / freeSpdSq, 0.02, 1.35);
+          const exposed = clamp(1 - wSample.shadowFactor * 0.94, 0.03, 1.0);
+          // Concave belly captures ram pressure most strongly in the interior bowl
+          const uFrac = iu / this.segU;
+          const bellyWeight = 0.65 + 0.35 * Math.sin(Math.PI * uFrac) * Math.sin(Math.PI * vFrac);
+          const ramCp =
+            0.84 *
+            captureFactor *
+            (0.28 + 0.72 * rowInflow) *
+            locQRatio *
+            exposed *
+            bellyWeight *
+            luffRetention;
+
+          this.cavityRamSrc[idx] = ramCp;
+          this.cavityExposed[idx] = exposed;
+          this.cavityCpField[idx] = ramCp * 0.75;
+
+          if (iu > 0 && iu < this.segU && iv > 1 && iv < this.segV - 1) {
+            const w = ramCp * ramCp;
+            stagW += w;
+            stagUSum += uFrac * w;
+            stagVSum += vFrac * w;
+          }
+        }
+      }
+
+      // Step 1b-ii: Solve 2D Elliptic Internal Pressure Diffusion across the connected concave bowl!
+      // High stagnation pressure on the exposed windward/pole half diffuses smoothly across the centerline
+      // into the leeward half behind the mainsail (Pascal equalization + cross-canopy internal flow!),
+      // while open borders vent smoothly to ambient pressure (and curling luff vents rapidly!).
+      const kDiffU = lerp(4.0, 6.8, spinRunBlend); // Strong horizontal Pascal equalization across deep concave bowl (windward -> leeward!)
+      const kDiffV = 1.85; // Vertical dome equalization (foot <-> shoulders)
+      const kVentInterior = 0.020 + spinLuffLeak * 1.95;
+      const luffEdgeKeep = lerp(0.48, 0.64, spinRunBlend) * clamp(1 - spinLuffLeak * 1.4, 0, 1);
+      const leechEdgeKeep = clamp(lerp(0.54, 0.74, spinRunBlend) + spinLeechChoke * 0.10, 0.45, 0.80);
+      const footEdgeKeep = 0.50;
+      const headEdgeKeep = 0.90; // Closed head dome traps pressure up into upper shoulders!
+
+      // Use Successive Over-Relaxation (SOR, ω = 1.58) so elliptic pressure waves converge cleanly
+      // across all 19 chord columns (from the windward pole pocket all the way into the leeward lobe!)
+      const sorOmega = 1.58;
+      for (let pass = 0; pass < 24; pass++) {
+        // Interior SOR relaxation
+        for (let iv = 1; iv < this.segV; iv++) {
+          if (iv / this.segV > this.snuffBottomV - 0.02) continue;
+          const rowOff = iv * this.cols;
+          for (let iu = 1; iu < this.segU; iu++) {
+            const idx = rowOff + iu;
+            const pL = this.cavityCpField[idx - 1];
+            const pR = this.cavityCpField[idx + 1];
+            const pD = this.cavityCpField[idx - this.cols];
+            const pU = this.cavityCpField[idx + this.cols];
+            // Exposed cloth couples tightly to clean inflow; shadowed cloth acts as an impermeable
+            // concave wall that receives lateral pressure from the exposed windward pocket!
+            const exp = this.cavityExposed[idx];
+            const kSrc = 0.025 + 0.68 * exp * exp;
+            const denom = 2 * (kDiffU + kDiffV) + kSrc + kVentInterior;
+            const gsVal = (kDiffU * (pL + pR) + kDiffV * (pD + pU) + kSrc * this.cavityRamSrc[idx]) / denom;
+            const nextVal = this.cavityCpField[idx] + sorOmega * (gsVal - this.cavityCpField[idx]);
+            this.cavityCpField[idx] = nextVal > 0 ? nextVal : 0;
+          }
+        }
+        // Open-edge venting boundary conditions (luff, leech, foot, head)
+        for (let iv = 1; iv < this.segV; iv++) {
+          const rowOff = iv * this.cols;
+          this.cavityCpField[rowOff] = this.cavityCpField[rowOff + 1] * luffEdgeKeep;
+          this.cavityCpField[rowOff + this.segU] = this.cavityCpField[rowOff + this.segU - 1] * leechEdgeKeep;
+        }
+        for (let iu = 0; iu < this.cols; iu++) {
+          this.cavityCpField[iu] = this.cavityCpField[this.cols + iu] * footEdgeKeep;
+          const headIdx = this.segV * this.cols + iu;
+          this.cavityCpField[headIdx] = this.cavityCpField[headIdx - this.cols] * headEdgeKeep;
+        }
+      }
+
+      // Step 1b-iii: Compute internal tangential cross-flow vector (-∇P_in) & global cavity telemetry!
+      let cavSum = 0;
+      let cavCnt = 0;
+      for (let iv = 0; iv < this.rows; iv++) {
+        const ivD = Math.max(0, iv - 1);
+        const ivU = Math.min(this.segV, iv + 1);
+        for (let iu = 0; iu < this.cols; iu++) {
+          const iuL = Math.max(0, iu - 1);
+          const iuR = Math.min(this.segU, iu + 1);
+          const idx = iv * this.cols + iu;
+          const pL = this.cavityCpField[iv * this.cols + iuL];
+          const pR = this.cavityCpField[iv * this.cols + iuR];
+          const pD = this.cavityCpField[ivD * this.cols + iu];
+          const pU = this.cavityCpField[ivU * this.cols + iu];
+          // Flow moves down the pressure gradient (-∇P): from windward stagnation core -> leeward side & edges!
+          this.cavityFlowU[idx] = -(pR - pL);
+          this.cavityFlowV[idx] = -(pU - pD);
+
+          if (iu >= 2 && iu <= this.segU - 2 && iv >= 2 && iv <= this.segV - 2 && iv / this.segV < this.snuffBottomV - 0.04) {
+            cavSum += this.cavityCpField[idx];
+            cavCnt++;
+          }
+        }
+      }
+
+      spinCavityCp = cavCnt > 0 ? clamp(cavSum / cavCnt, 0, 0.72) : 0;
+      if (stagW > 1e-4) {
+        spinStagU = clamp(stagUSum / stagW, 0.16, 0.78);
+        spinStagV = clamp(stagVSum / stagW, 0.34, 0.68);
+      } else {
+        spinStagU = lerp(0.24, 0.50, spinRunBlend);
+        spinStagV = lerp(0.46, 0.55, spinRunBlend);
       }
 
       this.totals.cavityStagU = spinStagU;
       this.totals.cavityStagV = spinStagV;
-      this.totals.cavityPressure = clamp(spinCavityCp / 0.44, 0, 1);
+      this.totals.cavityPressure = clamp(spinCavityCp / 0.52, 0, 1);
       this.totals.cavityChoke = spinLeechChoke;
     }
 
@@ -1311,39 +1449,77 @@ export class SailClothSim {
         cpPressure = baseCp * clamp(1 - wSample.shadowFactor * 0.85, 0.35, 1.0);
       }
 
-      // Continuous attachment weight (eliminates hard binary flips at shadow/curl boundaries!)
-      const smoothAttach =
-        clamp(1 - shadowBlend, 0, 1) *
+      // Continuous attachment weight (non-luffing gate for internal cavity equalization!)
+      const nonLuffAttach =
         clamp(1 - luffBlend, 0, 1) *
         clamp(1 - spinCurlBlend, 0, 1);
+      const smoothAttach = clamp(1 - shadowBlend, 0, 1) * nonLuffAttach;
 
-      // Add internal spinnaker cavity dome pressurization (Pascal equalization inside concave bowl,
-      // venting smoothly to ambient atmospheric pressure at the 4 open edges: luff, leech, foot, head!)
-      if (this.kind === 'spinnaker' && spinCavityCp > 0.01 && smoothAttach > 0.02) {
-        const edgeVentU = Math.sin(Math.PI * clamp(uMid, 0.02, 0.98));
-        const edgeVentV = Math.sin(Math.PI * clamp(vMid, 0.02, 0.98));
-        // Higher dome equalization toward center & upper shoulders on deep runs
-        const domeEnv = Math.pow(edgeVentU * edgeVentV, 0.45);
-        cpPressure += spinCavityCp * domeEnv * (0.45 + 0.55 * spinRunBlend) * smoothAttach;
+      // Two-sided spinnaker pressure (Viola & Flay): ΔP = P_in(u,v) - P_out(u,v).
+      // - Avoid double-counting internal stagnation on the exposed windward lobe: scale local external
+      //   cpPressure down cleanly as deep-run dome mode takes over, while adding BOTH:
+      //   1) 2D elliptic internal concave cavity pressure P_in(u,v) equalized laterally across both halves
+      //   2) Convex exterior front base-suction (-P_out > 0) acting across the forward-facing convex dome
+      //      (which faces open ambient air ahead of the bow even on the leeward half behind the main!).
+      let internalCavPa = 0;
+      let triCavCp = 0;
+      let cavFlowU = 0;
+      let cavFlowV = 0;
+      if (this.kind === 'spinnaker') {
+        triCavCp = (this.cavityCpField[ia] + this.cavityCpField[ib] + this.cavityCpField[ic]) / 3;
+        cavFlowU = (this.cavityFlowU[ia] + this.cavityFlowU[ib] + this.cavityFlowU[ic]) / 3;
+        cavFlowV = (this.cavityFlowV[ia] + this.cavityFlowV[ib] + this.cavityFlowV[ic]) / 3;
 
-        // Choked aft exit recirculation when over-sheeted: aft cavity slows, stalls & loses drive!
-        if (spinLeechChoke > 0.20 && uMid > 0.48) {
-          const aftMask = clamp((uMid - 0.48) / 0.45, 0, 1) * spinLeechChoke;
-          const swirlRipple = Math.sin(windCtx.timeSec * 6.0 + vMid * 5.5 - uMid * 4.0) * 0.05 * aftMask;
-          cpPressure = cpPressure * (1 - aftMask * 0.48) + swirlRipple;
-          if (aftMask > 0.38) flowState = 0;
+        if (triCavCp > 0.015 && nonLuffAttach > 0.02) {
+          // On deep runs, prevent windward-side double-counting so leeward & windward lobes balance realistically!
+          const extShare = lerp(0.82, 0.36, spinRunBlend);
+          if (cpPressure > 0) {
+            cpPressure *= extShare;
+          }
+
+          // Internal concave cavity pressure + forward-facing convex exterior base suction (Viola & Flay: ΔCp ≈ 1.3–1.45)
+          // PLUS Euler centrifugal turning pressure (ρ V_cav² δ/R) where internal cross-canopy flow sweeps
+          // laterally from the exposed windward pocket into the curved outer leeward shoulder & turns to exit!
+          const cavInnerCp = triCavCp * (0.90 + 0.44 * spinRunBlend) * nonLuffAttach;
+          const convexBaseSuctionCp =
+            0.48 * spinRunBlend * clamp(triCavCp / 0.42, 0, 1) * nonLuffAttach;
+          // Outward shoulder centrifugal turning boost on the leeward lobe (u = 0.55..0.95) when cross-flow (cavFlowU > 0) is active
+          const shoulderTurnMask = Math.sin(Math.PI * clamp((uMid - 0.45) / 0.55, 0, 1)) * (uMid > 0.45 ? 1 : 0);
+          const crossFlowBoost =
+            clamp(cavFlowU * 14.0, 0, 1.0) * shoulderTurnMask * spinRunBlend * 0.42 * nonLuffAttach;
+          let cavCpEff = cavInnerCp + convexBaseSuctionCp + crossFlowBoost;
+
+          // Choked aft exit recirculation when over-sheeted: aft cavity slows, stalls & loses drive!
+          if (spinLeechChoke > 0.20 && uMid > 0.48) {
+            const aftMask = clamp((uMid - 0.48) / 0.45, 0, 1) * spinLeechChoke;
+            const swirlRipple = Math.sin(windCtx.timeSec * 6.0 + vMid * 5.5 - uMid * 4.0) * 0.05 * aftMask;
+            cpPressure = cpPressure * (1 - aftMask * 0.48) + swirlRipple;
+            cavCpEff *= 1 - aftMask * 0.45;
+            if (aftMask > 0.38) flowState = 0;
+          }
+
+          internalCavPa = qFree * cavCpEff;
+
+          // If internal cross-flow from the exposed windward half is actively pressurizing this shadowed
+          // leeward triangle (triCavCp >= 0.24), the cloth stays round, filled, and attached instead of
+          // collapsing limp in the mainsail's wake!
+          if (flowState === -2 && triCavCp >= 0.24) {
+            flowState = 1;
+          }
         }
       }
 
       // Well-damped directional aerodynamic fluid damping:
       // Snappy filling (0.68x) while solidly damping membrane oscillation & rebound (1.55x)!
       const baseDampGain = this.kind === 'spinnaker' ? 1.85 : 2.15;
-      const isFillingWithWind = clothVn * cpPressure > 0;
+      const totalPressurePa = q * cpPressure + internalCavPa;
+      const isFillingWithWind = clothVn * totalPressurePa > 0;
       const effDampGain = isFillingWithWind ? baseDampGain * 0.68 : baseDampGain * 1.55;
       // Extra damping on tiny upper-head spinnaker triangles near the head shackle to prevent high-v whipping
       const headCalm = this.kind === 'spinnaker' && vMid > 0.74 ? 1 + (vMid - 0.74) * 7.5 : 1.0;
-      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(3.0, relSpd * effDampGain) * headCalm;
-      const normalForceMag = q * area * cpPressure * this.config.aeroLoadScale + dampForce;
+      const dampSpd = this.kind === 'spinnaker' ? Math.max(relSpd, Math.sqrt(freeSpdSq) * clamp(triCavCp * 1.5, 0, 0.75)) : relSpd;
+      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(3.0, dampSpd * effDampGain) * headCalm;
+      const normalForceMag = totalPressurePa * area * this.config.aeroLoadScale + dampForce;
 
       // Apply internal inflation pressure strictly along the TRUE outward normal on spinnakers
       // (so curved shoulders & upper dome inflate cleanly outward like a real pressurized canopy!),
@@ -1360,20 +1536,23 @@ export class SailClothSim {
       let fz = dirZ * normalForceMag + q * area * dragTan * (rvz / relSpd);
 
       // Real Spinnaker Upward Aerodynamic Lift Vector:
-      // Smoothly gated by continuous flow attachment & breeze speed (zero shadow-edge toggle bouncing!)
-      if (this.kind === 'spinnaker' && normalForceMag > 0 && spinCavityCp > 0.06 && smoothAttach > 0.02) {
-        const breezeLiftRamp = clamp((relSpd - 1.35) / 1.55, 0.12, 1.0);
-        const upLiftGain = (0.30 + 0.18 * vMid) * clamp((spinCavityCp - 0.06) / 0.26, 0, 1) * breezeLiftRamp * smoothAttach;
+      // Pressurized concave canopy generates upward lift across BOTH exposed and cross-pressurized halves!
+      if (this.kind === 'spinnaker' && normalForceMag > 0 && triCavCp > 0.08 && nonLuffAttach > 0.02) {
+        const effAirSpd = Math.max(relSpd, Math.sqrt(freeSpdSq) * clamp(triCavCp * 1.8, 0, 0.9));
+        const breezeLiftRamp = clamp((effAirSpd - 1.35) / 1.55, 0.12, 1.0);
+        const upLiftGain = (0.37 + 0.22 * vMid) * clamp((triCavCp - 0.08) / 0.28, 0, 1) * breezeLiftRamp * nonLuffAttach;
         fy += normalForceMag * upLiftGain;
       }
 
-      // Internal Spinnaker Surface Outflow Shear:
-      if (this.kind === 'spinnaker' && spinCavityCp > 0.04 && smoothAttach > 0.02) {
+      // Internal Spinnaker Surface Outflow Shear + Lateral Cross-Canopy Turning Impulse driven by REAL -∇P_in!
+      if (this.kind === 'spinnaker' && triCavCp > 0.05 && nonLuffAttach > 0.02) {
         const duOut = uMid - spinStagU;
         const dvOut = vMid - spinStagV;
-        // On reaches, internal air sweeps primarily aft (+u toward leech); on deep runs, it fans out radially in 3D!
-        const flowU = lerp(Math.max(0.15, duOut + 0.35), duOut * 1.45, spinRunBlend);
-        const flowV = dvOut * lerp(0.45, 1.35, spinRunBlend);
+        // Blend solved -∇P_in gradient with geometric radial outflow so air physically sweeps
+        // from the high-pressure windward pocket laterally across the leeward half and out the edges!
+        const gradScale = 7.5;
+        const flowU = cavFlowU * gradScale + lerp(Math.max(0.12, duOut + 0.25), duOut * 1.15, spinRunBlend);
+        const flowV = cavFlowV * gradScale + dvOut * lerp(0.35, 0.9, spinRunBlend);
         const fMag = Math.hypot(flowU, flowV) || 1;
 
         // Approximate local cloth surface tangents along +u (luff->leech) and +v (foot->head)
@@ -1393,7 +1572,10 @@ export class SailClothSim {
         const tVLen = Math.hypot(tVx, tVy, tVz) || 1;
         tVx /= tVLen; tVy /= tVLen; tVz /= tVLen;
 
-        const shearMag = q * area * 0.085 * spinCavityCp * this.config.aeroLoadScale;
+        // Stronger lateral outflow momentum on deep runs expands the inflated parachute mouth wide
+        // across BOTH pole & non-pole sides of the forestay (real radial parachute expansion)!
+        const shearGain = lerp(0.085, 0.24, spinRunBlend);
+        const shearMag = qFree * area * shearGain * triCavCp * this.config.aeroLoadScale;
         const wu = flowU / fMag;
         const wv = flowV / fMag;
         fx += (tUx * wu + tVx * wv) * shearMag;
@@ -1422,11 +1604,18 @@ export class SailClothSim {
       this.normals[b3] += lnx * area; this.normals[b3 + 1] += lny * area; this.normals[b3 + 2] += lnz * area;
       this.normals[c3] += lnx * area; this.normals[c3 + 1] += lny * area; this.normals[c3 + 2] += lnz * area;
 
-      const pressureNorm = clamp(cpPressure / 1.4, -1, 1);
+      const effCpNorm =
+        this.kind === 'spinnaker'
+          ? clamp((totalPressurePa / Math.max(0.5, qFree)) / 1.35, -1, 1)
+          : clamp(cpPressure / 1.4, -1, 1);
+      const effShadowDiag =
+        this.kind === 'spinnaker'
+          ? wSample.shadowFactor * clamp((0.36 - triCavCp) / 0.24, 0, 1)
+          : wSample.shadowFactor;
       for (const idx of [ia, ib, ic]) {
         this.vertexFlowState[idx] += flowState * area;
-        this.vertexPressure[idx] += pressureNorm * area;
-        this.vertexShadow[idx] += wSample.shadowFactor * area;
+        this.vertexPressure[idx] += effCpNorm * area;
+        this.vertexShadow[idx] += effShadowDiag * area;
         this.vertexAoADeg[idx] += chordAoADeg * area;
         vWeight[idx] += area;
       }
@@ -1446,7 +1635,10 @@ export class SailClothSim {
         }
       }
       if (flowState === 0) stallArea += area;
-      if (wSample.shadowFactor > 0.40) shadowArea += area;
+      // Only count a spinnaker triangle as genuinely blanketed when internal cavity pressure has ALSO collapsed!
+      if (this.kind === 'spinnaker' ? flowState === -2 : wSample.shadowFactor > 0.40) {
+        shadowArea += area;
+      }
     }
 
     for (let i = 0; i < this.nodeCount; i++) {

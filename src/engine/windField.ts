@@ -211,6 +211,19 @@ export function sampleLocalWind(
       vx = vx * wakeAtten + eddyX;
       vy += eddyY;
       vz = vz * wakeAtten;
+
+      // Continuity-driven mainsail leech outwash on deep runs (TWA > 130°):
+      // Air blocked by a broadside mainsail does not vanish — it spills & accelerates laterally
+      // around the leeward leech edge, deflecting flow outboard into the spinnaker's leeward shoulder!
+      if (sailKind === 'spinnaker' && ctx.absTwaDeg > 130) {
+        const runFactor = clamp((ctx.absTwaDeg - 130) / 38, 0, 1);
+        const onLeeEdge = x * ctx.leewardSign > 0.35;
+        if (onLeeEdge && edgeDist < wakeMargin * 2.2) {
+          const edgeBell = Math.exp(-Math.pow((edgeDist - wakeMargin * 0.55) / (wakeMargin * 0.85), 2));
+          const outwashSpd = baseSpd * 0.34 * runFactor * blockageBoost * distFade * heightMask * edgeBell;
+          vx += ctx.leewardSign * outwashSpd;
+        }
+      }
     }
 
     // 2b. Reaching Mainsail -> Spinnaker Slot & Upwash Interaction (TWA 75°..132°):

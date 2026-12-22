@@ -53,7 +53,7 @@ export const BOAT_DIMS = {
   twingDeckX: 1.72,
   twingDeckY: 1.06,
   twingDeckZ: 0.85,
-  sternBlockX: 1.38,
+  sternBlockX: 1.62,
   sternBlockY: 0.98,
   sternBlockZ: 5.10,
   shroudChainplateX: 1.68,
@@ -493,7 +493,7 @@ export function computeIdealTrim(
         : 0.5;
   const spinSheet =
     foresail === 'sym'
-      ? clamp(lerp(0.86, 0.34, Math.pow(spinAwaNorm, 0.88)), 0.28, 0.88)
+      ? clamp(lerp(0.86, 0.36, Math.pow(spinAwaNorm, 0.88)), 0.30, 0.88)
       : foresail === 'asym_pole'
         ? clamp(lerp(0.88, 0.36, Math.pow(spinAwaNorm, 0.85)), 0.30, 0.89)
         : clamp(lerp(0.86, 0.36, Math.pow(spinAwaNorm, 0.88)), 0.30, 0.88);
@@ -689,10 +689,11 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   );
 
   // Pole yaw & pitch force balance:
-  // - Pulling the Guy (spinGuy) brings the pole AFT toward the shrouds AND pulls it slightly DOWN (via guy/twing).
+  // - Pulling the Guy (spinGuy) squares the pole AFT up to ~78° (physically stopped forward of swept windward shrouds!)
+  //   and pulls it slightly DOWN (via guy/twing).
   // - On Asym-on-Pole, the Tack Line runs through the pole jaws to the deck/bowsprit, so bringing the Tack Line IN
   //   acts as a pole downhaul and YANKS THE POLE DOWN — resisted by how tight the Topping Lift is!
-  let poleYawMag = lerp(degToRad(4), degToRad(96), state.spinnaker.spinGuy);
+  let poleYawMag = lerp(degToRad(4), degToRad(78), state.spinnaker.spinGuy);
   let poleSideSign: number = tackSign; // windward side
   let poleDetached = false;
 
@@ -1633,9 +1634,10 @@ function solveSpinnaker(
   if (isSym) {
     // Symmetric kite: sheet=1 straps clew deep aft & low toward the stern quarter (160° yaw, 1.45m high!),
     // while easing pays out true rope length (clew flies forward to 14° so over-easing collapses the luff cleanly!).
+    // Sized for real ORC/IRC 1.80–1.96×J kites so a large portion remains on the non-pole side of the forestay!
     const clewYawDeg = lerp(160, 14, Math.pow(sheetEase, 0.90));
     const clewYawRad = degToRad(clewYawDeg);
-    const clewHorizR = clamp(sfMeters * lerp(0.54, 0.48, sheetEase) * (1 - sp.spinTwingSheet * 0.08), 2.8, 4.85);
+    const clewHorizR = clamp(sfMeters * lerp(0.57, 0.51, sheetEase) * (1 - sp.spinTwingSheet * 0.08), 3.0, 5.55);
     rawClewX = leewardSign * Math.sin(clewYawRad) * clewHorizR;
     rawClewZ = BOAT_DIMS.mastBaseZ - 0.35 - Math.cos(clewYawRad) * clewHorizR;
     rawClewY = clamp(
@@ -1663,8 +1665,9 @@ function solveSpinnaker(
     rawClewX = leewardSign * 1.52;
   }
 
-  // Enforce physical cloth chord constraint: flatter reachers can pull a slightly longer chord than deep runners!
-  const maxFootChord = sfMeters * (isSym && absTwaDeg < 130 ? 0.86 : 0.80);
+  // Enforce physical cloth chord constraint: full-width ORC symmetric kites project generously
+  // across BOTH sides of the forestay even when the pole is squared far aft!
+  const maxFootChord = sfMeters * (isSym ? 0.86 : 0.82);
   let dxTC = rawClewX - tackLocal[0];
   let dyTC = rawClewY - tackLocal[1];
   let dzTC = rawClewZ - tackLocal[2];

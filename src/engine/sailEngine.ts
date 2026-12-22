@@ -755,11 +755,18 @@ export class SailPhysicsEngine {
     // Cut key: rebuild 3D nylon cut rest lengths whenever kite type, cut (A1-A4/S1-S4), hoist, or bowsprit changes!
     const cutKey = `${sp.type}_${sp.cutId}_${rig.kiteHoist}_${state.bowsprit ? 1 : 0}`;
 
-    // Real sailmaker 3D unstretched cut shape (encoding exact SF, SMG, SLU, SLE, clew rise, draftPos, luff vs leech round!)
+    // Real sailmaker 3D unstretched cut shape (encoding EXACT SF, SMG, SLU, SLE, clew rise, draftPos, luff vs leech round!)
     const evalDesignedCut = (u: number, v: number, useCurrentCorners: boolean): [number, number, number] => {
       const hoistScale = rig.kiteHoist === 'fractional' ? 0.87 : 1.0;
-      const symHalfChord = sp.sfMeters * 0.39;
-      const asymFootChord = sp.sfMeters * 0.74;
+      const runnerFrac = isSym
+        ? clamp((cut.smgRatio - 0.82) / 0.22, 0, 1)
+        : clamp((cut.smgRatio - 0.76) / 0.24, 0, 1);
+      // Designed flying camber ratio (matches real wind-tunnel VSPARS sections: ~22% reachers .. ~33% full runners!)
+      const designedCamber = isSym ? lerp(0.24, 0.34, runnerFrac) : lerp(0.19, 0.30, runnerFrac);
+      // Exact parabolic arc-length factor G / C = 1 + (8/3) * camber^2 so built cloth arc matches exact SF & SMG!
+      const arcPerChord = 1 + (8 / 3) * designedCamber * designedCamber;
+      const symHalfChord = (sp.sfMeters / arcPerChord) * 0.50;
+      const asymFootChord = sp.sfMeters / arcPerChord;
       const tackZRef =
         sp.type === 'asym_pole'
           ? -5.15
@@ -794,16 +801,29 @@ export class SailPhysicsEngine {
       let ty = lerp(clew[1], head[1], v);
       let tz = lerp(clew[2], head[2], v);
 
+      // Exact sailmaker cloth girth G(v) matching SF at v=0 and exact SMG = sfMeters * smgRatio at v=0.5!
+      const baseTaper = Math.pow(1 - v, 0.72);
+      const shoulderArch = Math.sin(Math.PI * Math.pow(v, 0.84));
+      const targetGirth = Math.max(0.08, sp.sfMeters * (baseTaper + (cut.smgRatio - 0.607) * shoulderArch));
+
+      const headTaper = Math.pow(1 - Math.pow(v, 3.2), 0.75);
       const lr = cut.luffRound * hoistScale;
       const er = cut.leechRound * hoistScale;
       if (isSym) {
+        // Symmetric spinnaker: solve exact horizontal shoulder expansion so the 3D cloth mesh
+        // carries the true ORC SMG width across both pole & non-pole sides of the forestay!
+        const localCamber = designedCamber * headTaper;
+        const localArcRatio = 1 + (8 / 3) * localCamber * localCamber;
+        const reqChord = targetGirth / localArcRatio;
+        const rawSecChord = Math.max(0.05, Math.hypot(tx - lx, tz - lz));
         const symEnv = Math.sin(Math.PI * Math.pow(v, 0.78));
-        const flare = lr * 0.68 * symEnv;
-        const fwd = lr * 0.55 * symEnv;
-        lx += -chX * flare + outX * fwd;
-        lz += -chZ * flare + outZ * fwd;
-        tx += chX * flare + outX * fwd;
-        tz += chZ * flare + outZ * fwd;
+        const extraSpan = Math.max(0, reqChord - rawSecChord) * symEnv;
+        const halfFlare = extraSpan * 0.52;
+        const fwd = lr * 0.48 * symEnv;
+        lx += -chX * halfFlare + outX * fwd;
+        lz += -chZ * halfFlare + outZ * fwd;
+        tx += chX * halfFlare + outX * fwd;
+        tz += chZ * halfFlare + outZ * fwd;
       } else {
         // Asymmetric cut: sweeping forward/windward luff shoulder ("big ear" on A2/A4, tauter on A1/A3)
         // paired with a much straighter, cleaner, shorter leech (driven by cut.leechRound << cut.luffRound)!
@@ -817,20 +837,17 @@ export class SailPhysicsEngine {
 
       const secDx = tx - lx;
       const secDz = tz - lz;
-      const secChord = Math.max(0.2, Math.hypot(secDx, secDz));
+      const secChord = Math.max(0.08, Math.hypot(secDx, secDz));
       const sChX = secDx / secChord;
       const sChZ = secDz / secChord;
       const nx = lee * sChZ;
       const nz = -lee * sChX;
 
-      // Exact cloth girth G(v) from SF & SMG/SF
-      const baseTaper = Math.pow(1 - v, 0.72);
-      const shoulderArch = Math.sin(Math.PI * Math.pow(v, 0.84));
-      const targetGirth = Math.max(0.1, sp.sfMeters * (baseTaper + (cut.smgRatio - 0.607) * shoulderArch));
-      const excess = Math.max(0.06, targetGirth / secChord - 1);
+      // Exact depth to hit targetGirth along the actual section chord
+      const excess = Math.max(0.05, targetGirth / secChord - 1);
       const rawDepth = secChord * Math.sqrt(0.375 * excess);
-      const maxRatio = isSym ? lerp(0.25, 0.46, clamp((cut.smgRatio - 0.78) / 0.26, 0, 1)) : lerp(0.18, 0.38, clamp((cut.smgRatio - 0.75) / 0.25, 0, 1));
-      const depth = clamp(rawDepth, secChord * 0.10, secChord * maxRatio) * Math.pow(1 - Math.pow(v, 3.2), 0.75);
+      const maxRatio = isSym ? lerp(0.26, 0.42, runnerFrac) : lerp(0.18, 0.38, runnerFrac);
+      const depth = clamp(rawDepth, secChord * 0.10, secChord * maxRatio) * headTaper;
 
       const profileU = isSym ? Math.pow(Math.sin(Math.PI * u), 0.88) : evalAirfoil(u, cut.draftPos);
       const bulge = profileU * depth;
@@ -840,7 +857,7 @@ export class SailPhysicsEngine {
       const rx = lerp(lx, tx, u) + nx * bulge;
       const ry = lerp(ly, ty, u) + footArchY;
       const rz = lerp(lz, tz, u) + nz * bulge;
-      return clampSpinVertexOutOfForetriangle(rig, rx, ry, rz, lee, v);
+      return useCurrentCorners ? clampSpinVertexOutOfForetriangle(rig, rx, ry, rz, lee, v) : [rx, ry, rz];
     };
 
     let needWarmup = false;

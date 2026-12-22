@@ -78,8 +78,8 @@ export function buildFlattenedKitePlanform(
   const sfTarget = cut.sfMeters * hoistScale;
   const smgTarget = sfTarget * cut.smgRatio;
 
-  // Height of head above tack (matches masthead ~15.4m / fractional ~13.4m hoist)
-  const headY = (isSym ? 14.8 : 15.5) * sizeScale;
+  // Height of head above tack matched to boat's actual ISP (13.3m masthead / 11.5m fractional)
+  const headY = (isSym ? 13.7 : 14.3) * sizeScale;
   const clewRise = isSym ? 0 : cut.clewRiseMeters * hoistScale;
 
   // Horizontal span of foot chord so straight-to-curved foot length matches SF closely
@@ -250,10 +250,10 @@ export function renderFlattenedKiteSvg(plan: FlattenedKitePlanform): {
   // Fixed meter coordinate window so all 8 cuts compare 1:1 in physical scale!
   const viewW = 290;
   const viewH = 278;
-  const minX = -6.2;
-  const maxX = 6.2;
+  const minX = -6.8;
+  const maxX = 6.8;
   const minY = -1.6;
-  const maxY = 16.8;
+  const maxY = 16.0;
   const padL = 16;
   const padR = 16;
   const padT = 18;
