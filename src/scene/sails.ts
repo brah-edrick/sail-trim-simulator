@@ -141,6 +141,15 @@ export function createSailsScene(): SailsSceneHandle {
   gsMesh.visible = false;
   group.add(gsMesh);
 
+  // --- OneSails / Sailpack-style CAD Structural Quad Wireframe Overlays ---
+  // Clean warp/weft quad grid + crisp perimeter/draft contours (zero messy triangle diagonals!)
+  // sharing live cloth BufferAttributes directly for zero-copy 60fps deformation!
+  const mainWire = createSailWireframeBundle(mainGeo, MAIN_SIM_U, MAIN_SIM_V, 'horizontal');
+  const genoaWire = createSailWireframeBundle(genoaGeo, GENOA_SIM_U, GENOA_SIM_V, 'horizontal');
+  const spinWire = createSailWireframeBundle(spinGeo, SPIN_SIM_U, SPIN_SIM_V, 'vertical');
+  const gsWire = createSailWireframeBundle(gsGeo, STAYSAIL_SIM_U, STAYSAIL_SIM_V, 'horizontal');
+  group.add(mainWire.group, genoaWire.group, spinWire.group, gsWire.group);
+
   // --- 1. Mainsail Reefed Slab Bundle along boom ---
   const reefPts = Array.from({ length: 12 }, () => new THREE.Vector3());
   const reefBundleMat = new THREE.MeshStandardMaterial({
@@ -205,8 +214,10 @@ export function createSailsScene(): SailsSceneHandle {
 
   let stripesEnabled = true;
   let pressureEnabled = false;
+  let wireframeEnabled = false;
   let darkModeEnabled = false;
   let activeSpinTexKey = '';
+  let activeSpinWireKey = '';
   let lastMainReefCutV = -1;
 
   const syncClothToGeometry = (
@@ -265,14 +276,17 @@ export function createSailsScene(): SailsSceneHandle {
     boat: BoatSceneHandle
   ) => {
     const showPressure = state.toggles.pressure;
+    const showWireframe = state.toggles.wireframe;
     const isDark = state.toggles.darkMode;
     if (
       state.toggles.stripes !== stripesEnabled ||
       showPressure !== pressureEnabled ||
+      showWireframe !== wireframeEnabled ||
       isDark !== darkModeEnabled
     ) {
       stripesEnabled = state.toggles.stripes;
       pressureEnabled = showPressure;
+      wireframeEnabled = showWireframe;
       darkModeEnabled = isDark;
 
       mainMat.vertexColors = showPressure;
@@ -291,6 +305,50 @@ export function createSailsScene(): SailsSceneHandle {
       gsMat.map = useDarkSail
         ? stripesEnabled ? gsTexStripesDark : gsTexPlainDark
         : stripesEnabled ? gsTexStripes : gsTexPlain;
+
+      // Wireframe mode turns sails into sleek translucent CAD/CFD holographic glass so slot,
+      // forestay, internal spinnaker streamlines & draft curvature read through cleanly!
+      const wfOpacity = showPressure ? 0.22 : isDark ? 0.14 : 0.19;
+      mainMat.opacity = showWireframe ? wfOpacity : 0.94;
+      genoaMat.opacity = showWireframe ? wfOpacity : 0.91;
+      spinMat.opacity = showWireframe ? (showPressure ? 0.24 : isDark ? 0.16 : 0.21) : 0.93;
+      gsMat.opacity = showWireframe ? wfOpacity : 0.91;
+      mainMat.depthWrite = !showWireframe;
+      genoaMat.depthWrite = !showWireframe;
+      spinMat.depthWrite = !showWireframe;
+      gsMat.depthWrite = !showWireframe;
+      mainMesh.castShadow = !showWireframe;
+      genoaMesh.castShadow = !showWireframe;
+      spinMesh.castShadow = !showWireframe;
+      gsMesh.castShadow = !showWireframe;
+
+      // Style quad structural wireframe lines for Light Mode, Dark Mode, and Flow Map!
+      const styleWire = (
+        bundle: SailWireframeBundle,
+        lightGrid: number,
+        lightAccent: number,
+        darkGrid: number,
+        darkAccent: number
+      ) => {
+        bundle.gridMat.vertexColors = showPressure;
+        bundle.accentMat.vertexColors = showPressure;
+        if (showPressure) {
+          bundle.gridMat.color.setHex(0xffffff);
+          bundle.accentMat.color.setHex(0xffffff);
+          bundle.gridMat.opacity = 0.85;
+          bundle.accentMat.opacity = 1.0;
+        } else {
+          bundle.gridMat.color.setHex(isDark ? darkGrid : lightGrid);
+          bundle.accentMat.color.setHex(isDark ? darkAccent : lightAccent);
+          bundle.gridMat.opacity = isDark ? 0.62 : 0.56;
+          bundle.accentMat.opacity = isDark ? 0.96 : 0.92;
+        }
+        bundle.gridMat.needsUpdate = true;
+        bundle.accentMat.needsUpdate = true;
+      };
+      styleWire(mainWire, 0x0c4a6e, 0x0f172a, 0x38bdf8, 0xe0f2fe);
+      styleWire(genoaWire, 0x0369a1, 0x0c4a6e, 0x60a5fa, 0xdbeafe);
+      styleWire(gsWire, 0xb45309, 0x78350f, 0xfbbf24, 0xfef3c7);
 
       // Subtle cool rim-fill emissive in Dark Mode so shaded dark carbon panels never crush to flat black
       mainMat.emissive.setHex(useDarkSail ? 0x102036 : 0x000000);
@@ -311,10 +369,12 @@ export function createSailsScene(): SailsSceneHandle {
       gsMat.needsUpdate = true;
       spinMat.needsUpdate = true;
       activeSpinTexKey = '';
+      activeSpinWireKey = '';
     }
 
     // 1. Mainsail cloth & Reef Bundle
     mainMesh.visible = phys.main.active;
+    mainWire.group.visible = phys.main.active && showWireframe;
     if (phys.main.active) {
       const m = phys.main;
       // Crop/CHOP mainsail UVs vertically [reefCutV..1.0] so battens, draft stripes & reef lines
@@ -377,6 +437,7 @@ export function createSailsScene(): SailsSceneHandle {
     const g = phys.genoa;
     const showGenoaCloth = g.active && g.furlAmount < 0.96;
     genoaMesh.visible = showGenoaCloth;
+    genoaWire.group.visible = showGenoaCloth && showWireframe;
     if (showGenoaCloth) {
       syncClothToGeometry(engine.genoaSim, genoaGeo, showPressure);
     }
@@ -403,6 +464,7 @@ export function createSailsScene(): SailsSceneHandle {
     // 3. Spinnaker cloth & Snuffer Sock
     const sp = phys.spinnaker;
     spinMesh.visible = sp.active;
+    spinWire.group.visible = sp.active && showWireframe;
     if (sp.active) {
       const isSym = sp.type === 'sym';
       const cutSpec: KiteCutSpec = isSym ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
@@ -414,6 +476,27 @@ export function createSailsScene(): SailsSceneHandle {
           ? createNeutralKiteStripeTexture(cutSpec.id, stripesEnabled)
           : getSpinTexture(cutSpec, stripesEnabled, isDark);
         spinMat.needsUpdate = true;
+      }
+
+      const desiredWireKey = `${cutSpec.id}_${showPressure ? 'pm' : isDark ? 'dk' : 'lt'}`;
+      if (showWireframe && desiredWireKey !== activeSpinWireKey) {
+        activeSpinWireKey = desiredWireKey;
+        spinWire.gridMat.vertexColors = showPressure;
+        spinWire.accentMat.vertexColors = showPressure;
+        if (showPressure) {
+          spinWire.gridMat.color.setHex(0xffffff);
+          spinWire.accentMat.color.setHex(0xffffff);
+          spinWire.gridMat.opacity = 0.88;
+          spinWire.accentMat.opacity = 1.0;
+        } else {
+          // Cut-matched CAD structural grid: crisp luminous accent in Dark Mode, deep architectural ink in Light Mode
+          spinWire.gridMat.color.set(isDark ? cutSpec.colors[1] : cutSpec.colors[0]);
+          spinWire.accentMat.color.set(isDark ? cutSpec.colors[2] : '#0f172a');
+          spinWire.gridMat.opacity = isDark ? 0.72 : 0.64;
+          spinWire.accentMat.opacity = isDark ? 0.96 : 0.90;
+        }
+        spinWire.gridMat.needsUpdate = true;
+        spinWire.accentMat.needsUpdate = true;
       }
 
       syncClothToGeometry(engine.spinSim, spinGeo, showPressure);
@@ -464,6 +547,7 @@ export function createSailsScene(): SailsSceneHandle {
 
     // 4. Genoa Staysail (GS) cloth
     gsMesh.visible = phys.staysail.active;
+    gsWire.group.visible = phys.staysail.active && showWireframe;
     if (phys.staysail.active) {
       syncClothToGeometry(engine.staysailSim, gsGeo, showPressure);
     }
@@ -542,6 +626,96 @@ function createGridGeometry(segU: number, segV: number): THREE.BufferGeometry {
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   return geo;
+}
+
+interface SailWireframeBundle {
+  group: THREE.Group;
+  gridMat: THREE.LineBasicMaterial;
+  accentMat: THREE.LineBasicMaterial;
+}
+
+/**
+ * Builds a clean OneSails / Sailpack-style structural QUAD wireframe overlay sharing
+ * the live cloth geometry's position & vertex-color attributes (zero diagonal triangle clutter!):
+ *  - `gridLines`: fine interior warp + weft structural grid
+ *  - `accentLines`: perimeter edges (luff, leech, foot, head) + key draft/meridian contours
+ */
+function createSailWireframeBundle(
+  clothGeo: THREE.BufferGeometry,
+  segU: number,
+  segV: number,
+  contourDir: 'horizontal' | 'vertical'
+): SailWireframeBundle {
+  const cols = segU + 1;
+  const gridIdx: number[] = [];
+  const accentIdx: number[] = [];
+
+  const accentRows = new Set(
+    contourDir === 'horizontal'
+      ? [0, Math.round(segV * 0.26), Math.round(segV * 0.52), Math.round(segV * 0.76), segV]
+      : [0, segV]
+  );
+  const accentCols = new Set(
+    contourDir === 'vertical'
+      ? [0, Math.round(segU * 0.22), Math.round(segU * 0.50), Math.round(segU * 0.78), segU]
+      : [0, segU]
+  );
+
+  // Horizontal weft segments (u -> u + 1)
+  for (let iv = 0; iv <= segV; iv++) {
+    const isAccent = accentRows.has(iv);
+    const target = isAccent ? accentIdx : gridIdx;
+    for (let iu = 0; iu < segU; iu++) {
+      const a = iv * cols + iu;
+      target.push(a, a + 1);
+    }
+  }
+
+  // Vertical warp segments (v -> v + 1)
+  for (let iu = 0; iu <= segU; iu++) {
+    const isAccent = accentCols.has(iu);
+    const target = isAccent ? accentIdx : gridIdx;
+    for (let iv = 0; iv < segV; iv++) {
+      const a = iv * cols + iu;
+      target.push(a, a + cols);
+    }
+  }
+
+  const posAttr = clothGeo.getAttribute('position');
+  const colAttr = clothGeo.getAttribute('color');
+
+  const gridGeo = new THREE.BufferGeometry();
+  gridGeo.setAttribute('position', posAttr);
+  gridGeo.setAttribute('color', colAttr);
+  gridGeo.setIndex(gridIdx);
+
+  const accentGeo = new THREE.BufferGeometry();
+  accentGeo.setAttribute('position', posAttr);
+  accentGeo.setAttribute('color', colAttr);
+  accentGeo.setIndex(accentIdx);
+
+  const gridMat = new THREE.LineBasicMaterial({
+    color: 0x0c4a6e,
+    transparent: true,
+    opacity: 0.56,
+    depthWrite: false,
+  });
+  const accentMat = new THREE.LineBasicMaterial({
+    color: 0x0f172a,
+    transparent: true,
+    opacity: 0.92,
+    depthWrite: false,
+  });
+
+  const gridLines = new THREE.LineSegments(gridGeo, gridMat);
+  const accentLines = new THREE.LineSegments(accentGeo, accentMat);
+  gridLines.renderOrder = 2;
+  accentLines.renderOrder = 3;
+
+  const group = new THREE.Group();
+  group.add(gridLines, accentLines);
+  group.visible = false;
+  return { group, gridMat, accentMat };
 }
 
 function createNeutralKiteStripeTexture(cutId: string, withStripes: boolean): THREE.CanvasTexture {

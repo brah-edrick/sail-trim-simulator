@@ -257,6 +257,7 @@ export interface VisualToggles {
   telltales: boolean;
   lines: boolean;
   pressure: boolean;
+  wireframe: boolean;
   flow: boolean;
   compass: boolean;
   darkMode: boolean;

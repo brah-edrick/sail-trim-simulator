@@ -143,6 +143,7 @@ export function loadSavedSettings(state: AppState): CameraPreset {
       state.toggles.telltales = boolOr(t.telltales, state.toggles.telltales);
       state.toggles.lines = boolOr(t.lines, state.toggles.lines);
       state.toggles.pressure = boolOr(t.pressure, state.toggles.pressure);
+      state.toggles.wireframe = boolOr(t.wireframe, state.toggles.wireframe);
       state.toggles.flow = boolOr(t.flow, state.toggles.flow);
       state.toggles.compass = boolOr(t.compass, state.toggles.compass);
       state.toggles.darkMode = boolOr(t.darkMode, state.toggles.darkMode);

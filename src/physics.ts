@@ -593,6 +593,7 @@ export function createInitialState(): AppState {
       telltales: true,
       lines: true,
       pressure: false,
+      wireframe: false,
       flow: false,
       compass: true,
       darkMode: false,
