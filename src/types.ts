@@ -318,8 +318,9 @@ export interface RigState {
   kiteHoist: KiteHoistType;
   forestayMastT: number;     // ~0.83 fractional, ~0.985 masthead
   spinHalyardMastT: number;  // ~0.855 fractional kite, ~0.99 masthead kite
-  mastRakeRad: number;       // Positive = aft tilt
-  mastBend: number;          // Meters of mid-mast forward bow
+  mastRakeRad: number;       // Positive = aft tilt (static turnbuckle rake)
+  mastBend: number;          // Meters of mid-mast forward bow below forestay hounds
+  houndPullAft: number;      // Meters of aft pull at forestay hounds when backstay tensions headstay
   forestaySag: number;       // Meters of leeward/aft sag at mid forestay
   mastHeight: number;
   mastBaseZ: number;
@@ -661,7 +662,7 @@ export const CONTROL_METADATA: Record<ControlLineId, SliderMeta> = {
     step: 0.01,
     leftLabel: 'Slack',
     rightLabel: 'Max Tension',
-    effectHint: 'Fractional rig: heavily bends mast to flatten main. Masthead rig: directly tensions forestay to flatten genoa entry.',
+    effectHint: 'Pulls masthead & hounds aft—bending a fractional mast forward to flatten the main while tensioning the headstay to remove jib sag.',
     color: '#ef4444',
   },
   mastRake: {
@@ -671,9 +672,9 @@ export const CONTROL_METADATA: Record<ControlLineId, SliderMeta> = {
     min: -1,
     max: 1,
     step: 0.01,
-    leftLabel: 'Forward',
+    leftLabel: 'Upright',
     rightLabel: 'Aft',
-    effectHint: 'Tilts the mast fore/aft, shifting the center of effort and altering rig balance & slot geometry.',
+    effectHint: 'Adjusts static fore/aft mast lean (headstay length), shifting Center of Effort and weather helm balance.',
     color: '#facc15',
   },
   jibSheet: {

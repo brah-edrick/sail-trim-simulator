@@ -304,23 +304,40 @@ export function wrapAngleRad(rad: number): number {
 
 /**
  * Evaluate a point along the bent & raked mast for parameter t in [0, 1].
- * Fractional rigs bend significantly more in the upper-mid section when backstay is trimmed.
- * Positive mastRakeRad tilts mast AFT (+Z).
+ * Uses true Euler-Bernoulli stayed-beam deflection:
+ * - Pinned at deck step (s = 0).
+ * - Forestay anchors the hounds at s = forestayMastT (0.83 fractional, 0.985 masthead):
+ *   pulling the backstay pulls the hounds slightly AFT (+houndPullAft, tensioning the headstay!)
+ *   while forcing the mid-mast below the hounds to bow FORWARD (-mastBend, peaking at s ≈ 0.58 * hounds).
+ * - Above the hounds, the crane continues C1-smoothly aft under backstay load (no kink, no fake whole-mast rake!).
+ * Positive mastRakeRad tilts the entire mast statically AFT (+Z).
  */
 export function getMastPoint(rig: RigState, t: number): [number, number, number] {
   const s = clamp(t, 0, 1);
   const h = s * rig.mastHeight;
-  // Fractional mast bends smoothly through the hounds; masthead bends more uniformly and less overall
-  const bendExp = rig.rigType === 'fractional' ? 0.88 : 1.0;
-  const bendProfile = Math.sin(Math.PI * Math.pow(s, bendExp));
-  // Fractional masthead also hooks slightly aft above the forestay hounds under heavy backstay
-  const tipHook =
-    rig.rigType === 'fractional' && s > rig.forestayMastT
-      ? rig.mastBend * 0.42 * Math.pow((s - rig.forestayMastT) / (1 - rig.forestayMastT), 1.4)
-      : 0;
-  const zBend = -rig.mastBend * bendProfile + tipHook;
+  const hf = clamp(rig.forestayMastT, 0.65, 0.995);
+  const B = rig.mastBend;
+  const pullAft = rig.houndPullAft ?? 0;
+
+  // Exact cubic beam bow between deck (u=0) and forestay hounds (u=1):
+  // (3*sqrt(3)/2) * u * (1 - u^2) peaks at exactly 1.0 at u = 1/sqrt(3) (~0.577) and returns cleanly to 0 at hounds!
+  let zBend: number;
+  if (s <= hf) {
+    const u = s / hf;
+    const bowProfile = 2.5980762 * u * (1 - u * u);
+    zBend = -B * bowProfile + pullAft * u;
+  } else {
+    // Above the fractional hounds: C1-continuous tangent from below + smooth cantilever crane curvature aft!
+    const slopeAtHounds = (5.1961524 * B + pullAft) / hf;
+    const w = (s - hf) / Math.max(0.01, 1 - hf);
+    const craneCurve = B * 0.16 * (1.5 * w * w - 0.5 * w * w * w);
+    zBend = pullAft + slopeAtHounds * (s - hf) + craneCurve;
+  }
+
+  // Arc-length conservation: bending a fixed-length spar drops its vertical height slightly
+  const yBendDrop = ((1.2 * B * B) / Math.max(4, rig.mastHeight)) * s;
   const zRake = h * Math.sin(rig.mastRakeRad);
-  const yRake = h * Math.cos(rig.mastRakeRad);
+  const yRake = h * Math.cos(rig.mastRakeRad) - yBendDrop;
   return [0, rig.mastBaseY + yRake, rig.mastBaseZ + zRake + zBend];
 }
 
@@ -577,21 +594,26 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   const effectiveKiteHoist = isFractional ? state.kiteHoist : 'masthead';
   const spinHalyardMastT = effectiveKiteHoist === 'fractional' ? 0.855 : 0.99;
 
-  const mastRakeRad = degToRad(1.8 + state.main.mastRake * 4.5);
+  // Static mast rake (~0° upright to ~4.6° aft; real sloops never rake sharply forward)
+  const mastRakeRad = degToRad(2.2 + state.main.mastRake * 2.4);
 
-  // KEY SAILING PHYSICS DIFFERENCE:
-  // Fractional rig: Backstay pulls masthead aft above forestay -> BIG mast bend (flattens main), moderate forestay tension.
-  // Masthead rig: Backstay pulls directly opposite forestay -> LOW mast bend (stiff), STRONG forestay tension (eliminates jib sag)!
-  const backstayBendGain = isFractional ? 0.56 : 0.16;
+  // REAL STAYED-MAST PHYSICS (Fractional vs Masthead):
+  // - Fractional rig (7/8ths hounds at 0.83): Backstay pulls masthead aft AND pulls hounds aft (+houndPullAft),
+  //   which BOTH strongly bends the mid-mast forward (flattening main & opening upper leech)
+  //   AND genuinely tensions the fractional headstay (cutting jib sag by ~70%!)
+  // - Masthead rig (hounds at 0.985): Backstay pulls directly opposite the forestay at the masthead ->
+  //   minimal mast bend (stiff spar) & maximum direct headstay tension (cutting genoa sag by ~80%+)!
+  const backstayBendGain = isFractional ? 0.30 : 0.11;
   const mastBend =
-    (isFractional ? 0.10 : 0.04) +
+    (isFractional ? 0.06 : 0.03) +
     state.main.backstay * backstayBendGain +
-    state.main.boomVang * (isFractional ? 0.09 : 0.05) +
-    clamp((awPrelim.aws - 10) / 34, 0, 0.08);
+    state.main.boomVang * (isFractional ? 0.05 : 0.03) +
+    clamp((awPrelim.aws - 10) / 45, 0, 0.04);
+  const houndPullAft = state.main.backstay * (isFractional ? 0.075 : 0.065);
 
   const windLoad = clamp(Math.pow(awPrelim.aws / 16, 1.4), 0.15, 2.2);
-  const backstaySagReduction = isFractional ? 0.18 : 0.30;
-  const baseSag = isFractional ? 0.30 : 0.35;
+  const backstaySagReduction = isFractional ? 0.25 : 0.31;
+  const baseSag = isFractional ? 0.32 : 0.36;
   const forestaySag = clamp(
     (baseSag - state.main.backstay * backstaySagReduction) *
       (0.45 + 0.55 * windLoad) *
@@ -644,6 +666,7 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
       spinHalyardMastT,
       mastRakeRad,
       mastBend,
+      houndPullAft,
       forestaySag,
       mastHeight: BOAT_DIMS.mastHeight,
       mastBaseZ: BOAT_DIMS.mastBaseZ,
@@ -720,6 +743,7 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     spinHalyardMastT,
     mastRakeRad,
     mastBend,
+    houndPullAft,
     forestaySag,
     mastHeight: BOAT_DIMS.mastHeight,
     mastBaseZ: BOAT_DIMS.mastBaseZ,
@@ -1067,7 +1091,7 @@ function solveMainsail(
   const twistRad = degToRad(twistDeg);
 
   // Mast bend flattens mid-sail camber strongly on fractional rig; reefing flattens sail slightly too
-  const bendFlatten = clamp(rig.mastBend * 0.21, 0, 0.125);
+  const bendFlatten = clamp(rig.mastBend * 0.35, 0, 0.135);
   const reefFlatten = reefLevel * 0.015;
   const camberDepth = clamp(
     0.168 - bendFlatten - reefFlatten - m.outhaul * 0.025 - m.mainCunningham * 0.015 + clamp(aws / 80, 0, 0.02),

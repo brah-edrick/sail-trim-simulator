@@ -333,7 +333,7 @@ export class SailPhysicsEngine {
     const evalCutShape = (u: number, v: number, useCurrentMast: boolean): [number, number, number] => {
       const refRig: RigState = useCurrentMast
         ? rig
-        : { ...rig, mastBend: 0.06, mastRakeRad: 0.03 };
+        : { ...rig, mastBend: 0.04, houndPullAft: 0.0, mastRakeRad: 0.03 };
       const vFull = lerp(reefCutV, 1.0, v);
       const mastT = lerp(BOAT_DIMS.gooseneckT, useCurrentMast ? activeMaxT : reefedMaxT, v);
       const luff = getMastPoint(refRig, mastT);
@@ -418,7 +418,7 @@ export class SailPhysicsEngine {
     // - Outhaul: tensions lower foot tape cleanly (eased = full foot, tight = flat lower third!)
     this.mainSim.footTapeScale = lerp(1.045, 0.985, state.main.outhaul);
     // - Backstay mast bend physically absorbs built-in luff round & flattens mid-mainsail camber!
-    this.mainSim.midChordFlatten = clamp((rig.mastBend - 0.08) * 0.048, 0, 0.036);
+    this.mainSim.midChordFlatten = clamp((rig.mastBend - 0.05) * 0.105, 0, 0.036);
 
     // Pins along actual bent & raked mast (luff u=0) + tack & outhaul clew on boom!
     const pins: PinConstraint[] = [];
