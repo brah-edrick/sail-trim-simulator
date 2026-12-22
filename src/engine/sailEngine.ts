@@ -103,15 +103,17 @@ export class SailPhysicsEngine {
   readonly telemetry: LiveSailTelemetry;
 
   constructor() {
-    // 1. Mainsail: Stiff carbon/Dacron racing laminate + 4 rigid fiberglass battens!
-    // Zero rubber stretch (LRA enabled), crisp foil shape, lively response to wind pressure!
+    // 1. Mainsail: Stiff ~11 oz carbon/Dacron racing laminate (~0.38 kg/m²) + 4 fiberglass battens!
+    // Zero rubber stretch (LRA enabled), crisp foil shape, true weight & inertia!
     this.mainSim = new SailClothSim({
       kind: 'main',
       segU: MAIN_SIM_U,
       segV: MAIN_SIM_V,
-      arealDensityKgM2: 0.30,
-      velDamp: 0.952,
-      aeroLoadScale: 1.55,
+      arealDensityKgM2: 0.38,
+      addedAirDensityKgM2: 0.022,
+      clewSheetMassKg: 0.55,
+      velDamp: 0.960,
+      aeroLoadScale: 1.45,
       warpCompliance: 0.000005,
       weftCompliance: 0.000005,
       shearCompliance: 0.00018,
@@ -124,14 +126,16 @@ export class SailPhysicsEngine {
       leechEdgeCompliance: 0.000015,
     });
 
-    // 2. Genoa: Medium-stiff racing laminate headsail (crisp foil, wind-sensitive!)
+    // 2. Genoa: Medium-stiff ~8 oz racing laminate headsail (~0.28 kg/m²) + clew hardware/sheets!
     this.genoaSim = new SailClothSim({
       kind: 'genoa',
       segU: GENOA_SIM_U,
       segV: GENOA_SIM_V,
-      arealDensityKgM2: 0.22,
-      velDamp: 0.958,
-      aeroLoadScale: 1.60,
+      arealDensityKgM2: 0.28,
+      addedAirDensityKgM2: 0.020,
+      clewSheetMassKg: 1.15,
+      velDamp: 0.964,
+      aeroLoadScale: 1.50,
       warpCompliance: 0.000012,
       weftCompliance: 0.000012,
       shearCompliance: 0.00035,
@@ -141,15 +145,18 @@ export class SailPhysicsEngine {
       leechEdgeCompliance: 0.000025,
     });
 
-    // 3. Spinnaker: Ultralight 0.75oz ripstop nylon (~0.036 kg/m² fabric + light air inertia)
-    // Light enough to fill briskly & lift the sheets skyward right at 10 kt TWS!
+    // 3. Spinnaker: Cut-specific ripstop nylon (0.5 oz A1/S1 .. 1.5 oz A4/S4) + hanging sheet weight + FSI air inertia!
+    // Low vertical fall damping lets true gravity drop collapsed cloth & sheets briskly instead of floating,
+    // while volumetric cavity fill inertia (τ_fill = C·L/V) makes filling weighty & breeze-dependent!
     this.spinSim = new SailClothSim({
       kind: 'spinnaker',
       segU: SPIN_SIM_U,
       segV: SPIN_SIM_V,
-      arealDensityKgM2: 0.036,
-      velDamp: 0.962,
-      aeroLoadScale: 2.45,
+      arealDensityKgM2: 0.046,
+      addedAirDensityKgM2: 0.042,
+      clewSheetMassKg: 0.72,
+      velDamp: 0.986,
+      aeroLoadScale: 2.15,
       warpCompliance: 0.000022,
       weftCompliance: 0.000022,
       shearCompliance: 0.0014,
@@ -159,14 +166,16 @@ export class SailPhysicsEngine {
       leechEdgeCompliance: 0.000022,
     });
 
-    // 4. Genoa Staysail (GS): Light-medium crisp laminate inner staysail
+    // 4. Genoa Staysail (GS): Light-medium ~6 oz laminate inner staysail (~0.21 kg/m²)
     this.staysailSim = new SailClothSim({
       kind: 'genoa',
       segU: STAYSAIL_SIM_U,
       segV: STAYSAIL_SIM_V,
-      arealDensityKgM2: 0.19,
-      velDamp: 0.958,
-      aeroLoadScale: 1.55,
+      arealDensityKgM2: 0.21,
+      addedAirDensityKgM2: 0.018,
+      clewSheetMassKg: 0.70,
+      velDamp: 0.964,
+      aeroLoadScale: 1.48,
       warpCompliance: 0.000014,
       weftCompliance: 0.000014,
       shearCompliance: 0.00038,
@@ -863,6 +872,8 @@ export class SailPhysicsEngine {
     let needWarmup = false;
     if (cutKey !== this.lastSpinCutKey) {
       this.lastSpinCutKey = cutKey;
+      // Apply real cut-specific ripstop nylon weight (0.5 oz A1/S1 .. 1.5 oz A4/S4) + hanging sheet weight!
+      this.spinSim.setMaterialWeights(cut.arealDensityKgM2, cut.sheetMassKg);
       this.spinSim.buildFromCut((u, v) => evalDesignedCut(u, v, false), true);
       this.spinSim.teleportToCut((u, v) => evalDesignedCut(u, v, true));
       needWarmup = true;
@@ -1109,11 +1120,11 @@ export class SailPhysicsEngine {
     };
 
     if (needWarmup) {
-      for (let w = 0; w < 24; w++) {
-        this.spinSim.step(0.016, windCtx, pins, tethers, 6);
+      for (let w = 0; w < 36; w++) {
+        this.spinSim.step(0.016, windCtx, pins, tethers, 6, true);
       }
     } else {
-      this.spinSim.step(dt, windCtx, pins, tethers, 8);
+      this.spinSim.step(dt, windCtx, pins, tethers, 8, false);
     }
 
     this.telemetry.spinHead = this.spinSim.totals.headPos;

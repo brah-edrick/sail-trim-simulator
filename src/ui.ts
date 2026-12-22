@@ -109,18 +109,19 @@ export function initUI(
       : `ASYM • SLU ${plan.sluSleRatio.toFixed(2)}× SLE`;
     planformSymBadgeEl.className = `planform-sym-badge ${isSym ? 'sym' : 'asym'}`;
     planformSvgHostEl.innerHTML = svg;
+    const sailKg = plan.areaM2 * cut.arealDensityKgM2 + cut.sheetMassKg;
     planformStatsEl.innerHTML = `
       <div class="planform-stat">
         <span class="planform-stat-lbl">SMG / SF</span>
         <span class="planform-stat-val">${Math.round(plan.smgPct)}%</span>
       </div>
       <div class="planform-stat">
-        <span class="planform-stat-lbl">DRAFT</span>
-        <span class="planform-stat-val">${Math.round(cut.draftPos * 100)}%</span>
+        <span class="planform-stat-lbl">CLOTH WT</span>
+        <span class="planform-stat-val">${cut.clothWeightOz} oz</span>
       </div>
       <div class="planform-stat">
-        <span class="planform-stat-lbl">AREA</span>
-        <span class="planform-stat-val">${plan.areaM2.toFixed(0)} m²</span>
+        <span class="planform-stat-lbl">AREA / WT</span>
+        <span class="planform-stat-val">${plan.areaM2.toFixed(0)}m²·${sailKg.toFixed(1)}kg</span>
       </div>
       <div class="planform-stat">
         <span class="planform-stat-lbl">SWEET TWA</span>

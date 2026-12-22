@@ -11,12 +11,15 @@ export interface KiteCutSpec {
   kind: 'asym' | 'sym';
   label: string;
   shortDesc: string;
+  clothWeightOz: number;     // Sailmaker ripstop nylon weight in oz/yd² (0.5 light .. 1.5 heavy storm)
+  arealDensityKgM2: number;  // Physical areal mass incl. seams/tapes (kg/m²)
+  sheetMassKg: number;       // Hanging clew hardware + unsupported sheet weight (kg)
   sfMeters: number;          // Real foot cloth length (SF)
   smgRatio: number;          // Real Mid-Girth / Foot ratio (SMG / SF, e.g. 0.78 reacher .. 1.02 runner)
   draftPos: number;          // Horizontal draft position (0.34-0.40 Asym, 0.50 Sym)
   luffRound: number;         // Forward/windward luff round projection (stronger on runners, flatter on reachers)
   leechRound: number;        // Leech edge round (equal to luffRound on Sym; much straighter/smaller on Asym!)
-  clewRiseMeters: number;    // Flattened clew elevation above tack (0m on Sym; 1.75–2.35m on Asym!)
+  clewRiseMeters: number;    // Flattened clew elevation above tack (0m on Sym; 1.50–2.00m on Asym!)
   fullnessMult: number;      // Belly depth multiplier
   areaScale: number;         // Overall kite size multiplier
   idealMinTwa: number;       // Optimal TWA lower bound
@@ -31,7 +34,10 @@ export const ASYM_CUTS: Record<AsymCutId, KiteCutSpec> = {
     id: 'A1',
     kind: 'asym',
     label: 'A1 Light VMG',
-    shortDesc: 'Flat entry, SMG 83% (1.75×J) — light-air reaching & VMG',
+    shortDesc: '0.5 oz ultralight nylon, SMG 83% (1.75×J) — floats & fills in light air',
+    clothWeightOz: 0.5,
+    arealDensityKgM2: 0.030,
+    sheetMassKg: 0.45,
     sfMeters: 8.35,
     smgRatio: 0.83,
     draftPos: 0.36,
@@ -50,7 +56,10 @@ export const ASYM_CUTS: Record<AsymCutId, KiteCutSpec> = {
     id: 'A2',
     kind: 'asym',
     label: 'A2 Runner',
-    shortDesc: 'Full runner, SMG 98% (1.94×J) — deep windward-projecting luff',
+    shortDesc: '0.75 oz runner, SMG 98% (1.94×J) — deep windward-projecting luff',
+    clothWeightOz: 0.75,
+    arealDensityKgM2: 0.044,
+    sheetMassKg: 0.62,
     sfMeters: 9.25,
     smgRatio: 0.98,
     draftPos: 0.40,
@@ -69,7 +78,10 @@ export const ASYM_CUTS: Record<AsymCutId, KiteCutSpec> = {
     id: 'A3',
     kind: 'asym',
     label: 'A3 Reacher',
-    shortDesc: 'Flat reacher, SMG 78% (1.65×J) — straight luff, high clew, tight exit',
+    shortDesc: '0.9 oz reacher, SMG 78% (1.65×J) — straight luff, high clew, tight exit',
+    clothWeightOz: 0.9,
+    arealDensityKgM2: 0.055,
+    sheetMassKg: 0.74,
     sfMeters: 7.85,
     smgRatio: 0.78,
     draftPos: 0.34,
@@ -88,7 +100,10 @@ export const ASYM_CUTS: Record<AsymCutId, KiteCutSpec> = {
     id: 'A4',
     kind: 'asym',
     label: 'A4 Heavy Run',
-    shortDesc: 'Heavy runner, SMG 92% (1.72×J) — compact, controlled deep air',
+    shortDesc: '1.5 oz heavy nylon, SMG 92% (1.72×J) — heavier cloth for fresh breeze',
+    clothWeightOz: 1.5,
+    arealDensityKgM2: 0.086,
+    sheetMassKg: 1.20,
     sfMeters: 8.20,
     smgRatio: 0.92,
     draftPos: 0.39,
@@ -110,7 +125,10 @@ export const SYM_CUTS: Record<SymCutId, KiteCutSpec> = {
     id: 'S1',
     kind: 'sym',
     label: 'S1 Light VMG',
-    shortDesc: 'Light-air sym, SMG 94% (1.83×J) — full shoulders for light VMG',
+    shortDesc: '0.5 oz ultralight sym, SMG 94% (1.83×J) — floats & fills in light air',
+    clothWeightOz: 0.5,
+    arealDensityKgM2: 0.030,
+    sheetMassKg: 0.45,
     sfMeters: 8.75,
     smgRatio: 0.94,
     draftPos: 0.50,
@@ -129,7 +147,10 @@ export const SYM_CUTS: Record<SymCutId, KiteCutSpec> = {
     id: 'S2',
     kind: 'sym',
     label: 'S2 Full Runner',
-    shortDesc: 'Max-area ORC runner, SMG 102% (1.96×J) — wide dome straddling forestay',
+    shortDesc: '0.75 oz ORC runner, SMG 102% (1.96×J) — wide dome straddling forestay',
+    clothWeightOz: 0.75,
+    arealDensityKgM2: 0.044,
+    sheetMassKg: 0.62,
     sfMeters: 9.35,
     smgRatio: 1.02,
     draftPos: 0.50,
@@ -148,7 +169,10 @@ export const SYM_CUTS: Record<SymCutId, KiteCutSpec> = {
     id: 'S3',
     kind: 'sym',
     label: 'S3 Reacher',
-    shortDesc: 'Flat reaching sym, SMG 84% (1.71×J) — narrow shoulders for reaching',
+    shortDesc: '0.9 oz reaching sym, SMG 84% (1.71×J) — narrow shoulders for reaching',
+    clothWeightOz: 0.9,
+    arealDensityKgM2: 0.055,
+    sheetMassKg: 0.74,
     sfMeters: 8.15,
     smgRatio: 0.84,
     draftPos: 0.50,
@@ -167,7 +191,10 @@ export const SYM_CUTS: Record<SymCutId, KiteCutSpec> = {
     id: 'S4',
     kind: 'sym',
     label: 'S4 Heavy Run',
-    shortDesc: 'Heavy-weather sym, SMG 91% (1.65×J) — compact, flatter, stable',
+    shortDesc: '1.5 oz heavy sym, SMG 91% (1.65×J) — heavier cloth, compact & stable',
+    clothWeightOz: 1.5,
+    arealDensityKgM2: 0.086,
+    sheetMassKg: 1.20,
     sfMeters: 7.85,
     smgRatio: 0.91,
     draftPos: 0.50,

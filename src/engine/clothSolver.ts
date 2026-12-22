@@ -57,8 +57,10 @@ export interface ClothConfig {
   kind: SailKind;
   segU: number;               // Chordwise segments (luff -> leech)
   segV: number;               // Spanwise segments (foot -> head)
-  arealDensityKgM2: number;   // ~0.34 stiff Dacron/laminate main, ~0.24 genoa, ~0.065 nylon kite
-  velDamp: number;            // Material internal damping (stiff laminate ~0.955 vs flowing nylon ~0.990)
+  arealDensityKgM2: number;   // Physical fabric weight: ~0.38 Main, ~0.28 Genoa, ~0.032 (0.5oz)..0.088 (1.5oz) Kite
+  addedAirDensityKgM2?: number; // FSI entrained air boundary-layer inertia (adds inertial mass, NOT gravity weight!)
+  clewSheetMassKg?: number;   // Hanging clew hardware + unsupported sheet weight (kg)
+  velDamp: number;            // Light internal velocity damping (main/genoa ~0.962, flowing nylon ~0.986)
   aeroLoadScale: number;      // Scales wind pressure vs membrane inertia for crisp vs flowing response
   warpCompliance: number;     // Vertical stretch compliance
   weftCompliance: number;     // Horizontal stretch compliance
@@ -102,7 +104,8 @@ export class SailClothSim {
   readonly pos: Float32Array;
   readonly prevPos: Float32Array;
   readonly vel: Float32Array;
-  readonly invMass: Float32Array;
+  readonly gravMass: Float32Array;   // True fabric + hardware + sheet weight mass (subject to Earth gravity g = -9.81!)
+  readonly invMass: Float32Array;    // Inverse of FSI inertial mass (gravMass + entrained added air mass!)
   readonly force: Float32Array;
   readonly normals: Float32Array;
   // Cyclic oscillation / corner wig-out detector buffers
@@ -118,8 +121,10 @@ export class SailClothSim {
   readonly vertexAoADeg: Float32Array;
 
   // 2D Elliptic Internal Spinnaker Cavity Pressure & Tangential Flow Field (Viola & Flay two-sided pressure model):
-  // Models Pascal pressure equalization & cross-canopy internal airflow inside the concave spinnaker dome!
+  // Models Pascal pressure equalization, volumetric inflation/venting inertia (Knacke τ_fill = C·L/V),
+  // and cross-canopy internal airflow inside the concave spinnaker dome!
   readonly cavityCpField: Float32Array;
+  private readonly cavityTargetCp: Float32Array;
   readonly cavityFlowU: Float32Array;
   readonly cavityFlowV: Float32Array;
   private readonly cavityRamSrc: Float32Array;
@@ -178,6 +183,7 @@ export class SailClothSim {
     this.pos = new Float32Array(this.nodeCount * 3);
     this.prevPos = new Float32Array(this.nodeCount * 3);
     this.vel = new Float32Array(this.nodeCount * 3);
+    this.gravMass = new Float32Array(this.nodeCount);
     this.invMass = new Float32Array(this.nodeCount);
     this.force = new Float32Array(this.nodeCount * 3);
     this.normals = new Float32Array(this.nodeCount * 3);
@@ -191,6 +197,7 @@ export class SailClothSim {
     this.vertexAoADeg = new Float32Array(this.nodeCount);
 
     this.cavityCpField = new Float32Array(this.nodeCount);
+    this.cavityTargetCp = new Float32Array(this.nodeCount);
     this.cavityFlowU = new Float32Array(this.nodeCount);
     this.cavityFlowV = new Float32Array(this.nodeCount);
     this.cavityRamSrc = new Float32Array(this.nodeCount);
@@ -223,6 +230,12 @@ export class SailClothSim {
   setBattens(battenRows: number[], battenStartU: number[]): void {
     this.config.battenRows = battenRows;
     this.config.battenStartU = battenStartU;
+  }
+
+  /** Update real cloth areal density (e.g. 0.5 oz A1 vs 1.5 oz A4) and hanging sheet weight before cut rebuild. */
+  setMaterialWeights(arealDensityKgM2: number, clewSheetMassKg: number): void {
+    this.config.arealDensityKgM2 = arealDensityKgM2;
+    this.config.clewSheetMassKg = clewSheetMassKg;
   }
 
   /**
@@ -261,9 +274,14 @@ export class SailClothSim {
       }
     }
 
-    // Compute realistic vertex masses from tributary triangle areas
-    const mass = new Float32Array(this.nodeCount);
+    // Compute realistic vertex gravitational mass (fabric + tapes + battens + shackles + sheets)
+    // AND FSI inertial mass (gravMass + entrained boundary-layer air mass)!
+    // Gravity acts strictly on true physical weight (gravMass), while inertial acceleration
+    // resists rapid filling against both cloth weight AND entrained air mass!
+    const fabricMass = new Float32Array(this.nodeCount);
+    const nodeArea = new Float32Array(this.nodeCount);
     const rho = this.config.arealDensityKgM2;
+    const rhoAirEntrain = this.config.addedAirDensityKgM2 ?? (this.kind === 'spinnaker' ? 0.042 : 0.020);
     for (let t = 0; t < this.triCount; t++) {
       const ia = this.indices[t * 3];
       const ib = this.indices[t * 3 + 1];
@@ -277,28 +295,54 @@ export class SailClothSim {
       const ny = abz * acx - abx * acz;
       const nz = abx * acy - aby * acx;
       const area = 0.5 * Math.hypot(nx, ny, nz);
-      const minTriMass = this.kind === 'spinnaker' ? 0.002 : 0.008;
+      const triAreaThird = area / 3;
+      const minTriMass = this.kind === 'spinnaker' ? 0.0015 : 0.008;
       const triMass = Math.max(minTriMass, area * rho);
-      mass[ia] += triMass / 3;
-      mass[ib] += triMass / 3;
-      mass[ic] += triMass / 3;
+      fabricMass[ia] += triMass / 3;
+      fabricMass[ib] += triMass / 3;
+      fabricMass[ic] += triMass / 3;
+      nodeArea[ia] += triAreaThird;
+      nodeArea[ib] += triAreaThird;
+      nodeArea[ic] += triAreaThird;
     }
 
-    // Realistic areal mass floor: 0.75oz ripstop nylon spinnaker + wet sheet + entrained air inertia (~8.5 kg total)
-    // Light enough to fill briskly & lift the sheets skyward right at 10 kt TWS, yet drops cleanly under gravity when collapsed or in 5 kt drift!
-    const minNodeMass = this.kind === 'spinnaker' ? 0.022 : 0.048;
-    for (let i = 0; i < this.nodeCount; i++) {
-      const m = Math.max(minNodeMass, mass[i]);
-      this.invMass[i] = 1.0 / m;
+    // Add real fiberglass batten weight along active mainsail batten rows (~0.38 kg per batten)
+    if (this.config.battenRows && this.config.battenStartU) {
+      for (let b = 0; b < this.config.battenRows.length; b++) {
+        const iv = this.config.battenRows[b];
+        const startIu = Math.floor(this.config.battenStartU[b] * this.segU);
+        const spanNodes = Math.max(1, this.segU - startIu + 1);
+        const perNode = 0.38 / spanNodes;
+        for (let iu = startIu; iu <= this.segU; iu++) {
+          fabricMass[this.nodeIndex(iu, iv)] += perNode;
+        }
+      }
     }
-    // Reinforce clew, tack, head corners (multi-ply corner patches + shackles/rings prevent corner-to-cloth mass imbalance!)
+
+    // Add real perimeter edge-tape reinforcement & hanging clew/tack shackle + sheet mass!
     const iTack = this.nodeIndex(0, 0);
     const iClew = this.nodeIndex(this.segU, 0);
     const iHead = this.nodeIndex(0, this.segV);
-    const minCornerMass = this.kind === 'spinnaker' ? 0.075 : 0.28;
-    this.invMass[iTack] = 1.0 / Math.max(minCornerMass, mass[iTack] * 2.4);
-    this.invMass[iClew] = 1.0 / Math.max(minCornerMass, mass[iClew] * 2.4);
-    this.invMass[iHead] = 1.0 / Math.max(minCornerMass, mass[iHead] * 2.4);
+    const clewSheetMass = this.config.clewSheetMassKg ?? (this.kind === 'spinnaker' ? 0.90 : 0.65);
+
+    // Distribute hanging sheet/shackle weight naturally into the clew & immediate foot/leech patch
+    // so the clew drops briskly and realistically under gravity whenever the kite collapses or wind dies!
+    fabricMass[iClew] += clewSheetMass * 0.68;
+    if (this.segU >= 2) {
+      fabricMass[this.nodeIndex(this.segU - 1, 0)] += clewSheetMass * 0.16;
+      fabricMass[this.nodeIndex(this.segU, 1)] += clewSheetMass * 0.16;
+    }
+    fabricMass[iTack] += this.kind === 'spinnaker' ? 0.16 : 0.32;
+    fabricMass[iHead] += this.kind === 'spinnaker' ? 0.14 : 0.38;
+
+    const minGravMass = this.kind === 'spinnaker' ? 0.012 : 0.048;
+    const minInertMass = this.kind === 'spinnaker' ? 0.028 : 0.056;
+    for (let i = 0; i < this.nodeCount; i++) {
+      const gm = Math.max(minGravMass, fabricMass[i]);
+      const im = Math.max(minInertMass, gm + nodeArea[i] * rhoAirEntrain);
+      this.gravMass[i] = gm;
+      this.invMass[i] = 1.0 / im;
+    }
 
     // Build anisotropic membrane constraints from exact restPos distances!
     const dist = (i: number, j: number): number => {
@@ -551,6 +595,8 @@ export class SailClothSim {
     }
     this.prevFrameVel.fill(0);
     this.oscEnergy.fill(0);
+    this.cavityCpField.fill(0);
+    this.cavityTargetCp.fill(0);
   }
 
   /**
@@ -591,7 +637,8 @@ export class SailClothSim {
     windCtx: WindFieldContext,
     pins: PinConstraint[],
     tethers: RopeTether[],
-    substeps = 7
+    substeps = 7,
+    fastCavityWarmup = false
   ): void {
     const safeDt = clamp(dt, 0.004, 0.050);
     // Split slow frames (>17ms) into multiple full aero+XPBD ticks so explicit aerodynamic forces
@@ -655,9 +702,8 @@ export class SailClothSim {
       pinMap.set(pins[k].nodeIndex, pins[k]);
     }
 
-    // Stiff Dacron/laminate has minimal gravity sag when hoisted & high internal damping;
-    // Ultralight nylon spinnaker is light, flowing, and visibly sags under gravity when deflated!
-    const gravity = this.kind === 'spinnaker' ? -9.81 : -4.2;
+    // Real Earth gravity (-9.81 m/s²) acting on EVERY sail's true physical fabric + hardware + sheet mass!
+    const gravity = -9.81;
     const effVelDamp = Math.pow(this.config.velDamp, dtRatio);
 
     const solveTethers = () => {
@@ -683,13 +729,16 @@ export class SailClothSim {
     };
 
     for (let tick = 0; tick < aeroTicks; tick++) {
-      // 2. Refresh real 3D Aerodynamic Forces & Pressure Field every <= 16.7ms tick!
-      this.computeAerodynamicForces(windCtx);
+      // 2. Refresh real 3D Aerodynamic Forces & Volumetric Cavity Pressure every <= 16.7ms tick!
+      this.computeAerodynamicForces(windCtx, tickDt, fastCavityWarmup);
 
       // Snapshot tick-start positions for cyclic corner oscillation detection & stabilization
       this.frameStartPos.set(this.pos);
 
       // 3. XPBD Substeps (predict -> tethers -> constraints -> tethers -> collisions -> update velocity)
+      // On spinnakers, allow pure downward gravity fall (vy < 0) to fall freely without artificial
+      // isotropic molasses damping so collapsed sails & heavy clew sheets drop briskly!
+      const fallDampY = this.kind === 'spinnaker' ? Math.pow(0.996, dtRatio) : effVelDamp;
       for (let step = 0; step < substeps; step++) {
         // 3a. Symplectic Euler prediction
         for (let i = 0; i < this.nodeCount; i++) {
@@ -707,8 +756,9 @@ export class SailClothSim {
           }
 
           const im = this.invMass[i];
+          const weightForceY = this.gravMass[i] * gravity;
           const ax = this.force[i3] * im;
-          const ay = this.force[i3 + 1] * im + gravity;
+          const ay = (this.force[i3 + 1] + weightForceY) * im;
           const az = this.force[i3 + 2] * im;
 
           // Clamp acceleration while keeping snappy, crisp filling response
@@ -717,7 +767,8 @@ export class SailClothSim {
           const aScale = aMag > maxAccel ? maxAccel / aMag : 1;
 
           this.vel[i3] = (this.vel[i3] + ax * aScale * subDt) * effVelDamp;
-          this.vel[i3 + 1] = (this.vel[i3 + 1] + ay * aScale * subDt) * effVelDamp;
+          const rawVy = this.vel[i3 + 1] + ay * aScale * subDt;
+          this.vel[i3 + 1] = rawVy * (rawVy < 0 ? fallDampY : effVelDamp);
           this.vel[i3 + 2] = (this.vel[i3 + 2] + az * aScale * subDt) * effVelDamp;
 
           // Clamp max particle velocity
@@ -864,11 +915,16 @@ export class SailClothSim {
             const suppress = clamp((oe - 0.20) / 0.80, 0, 1);
             const vKeep = 1 - suppress * (isCorner ? 0.88 : 0.78);
             this.vel[i3] *= vKeep;
-            this.vel[i3 + 1] *= vKeep;
+            // Never freeze downward gravity drop on a collapsing/luffing spinnaker!
+            if (!(this.kind === 'spinnaker' && this.vel[i3 + 1] < -0.15)) {
+              this.vel[i3 + 1] *= vKeep;
+            }
             this.vel[i3 + 2] *= vKeep;
             const pBack = suppress * (isCorner ? 0.58 : 0.42);
             this.pos[i3] = lerp(this.pos[i3], this.frameStartPos[i3], pBack);
-            this.pos[i3 + 1] = lerp(this.pos[i3 + 1], this.frameStartPos[i3 + 1], pBack);
+            if (!(this.kind === 'spinnaker' && this.pos[i3 + 1] < this.frameStartPos[i3 + 1])) {
+              this.pos[i3 + 1] = lerp(this.pos[i3 + 1], this.frameStartPos[i3 + 1], pBack);
+            }
             this.pos[i3 + 2] = lerp(this.pos[i3 + 2], this.frameStartPos[i3 + 2], pBack);
             if (this.resolveCollision) {
               this.resolveCollision(this.pos, i3, iu, iv, iu / this.segU, iv / this.segV);
@@ -981,7 +1037,11 @@ export class SailClothSim {
    * coupled with local 3D triangle inflation, wind shear, wake shadow, genoa slot backwinding,
    * and progressive leading-edge luff curl / stall / collapse!
    */
-  private computeAerodynamicForces(windCtx: WindFieldContext): void {
+  private computeAerodynamicForces(
+    windCtx: WindFieldContext,
+    tickDt = 0.016,
+    fastCavityWarmup = false
+  ): void {
     this.force.fill(0);
     this.normals.fill(0);
     this.vertexFlowState.fill(0);
@@ -1178,7 +1238,7 @@ export class SailClothSim {
 
           this.cavityRamSrc[idx] = ramCp;
           this.cavityExposed[idx] = exposed;
-          this.cavityCpField[idx] = ramCp * 0.75;
+          this.cavityTargetCp[idx] = ramCp * 0.75;
 
           if (iu > 0 && iu < this.segU && iv > 1 && iv < this.segV - 1) {
             const w = ramCp * ramCp;
@@ -1189,53 +1249,60 @@ export class SailClothSim {
         }
       }
 
-      // Step 1b-ii: Solve 2D Elliptic Internal Pressure Diffusion across the connected concave bowl!
-      // High stagnation pressure on the exposed windward/pole half diffuses smoothly across the centerline
-      // into the leeward half behind the mainsail (Pascal equalization + cross-canopy internal flow!),
-      // while open borders vent smoothly to ambient pressure (and curling luff vents rapidly!).
-      const kDiffU = lerp(4.0, 6.8, spinRunBlend); // Strong horizontal Pascal equalization across deep concave bowl (windward -> leeward!)
+      // Step 1b-ii: Solve 2D Elliptic Target Internal Pressure across the connected concave bowl via SOR!
+      const kDiffU = lerp(4.0, 6.8, spinRunBlend); // Strong horizontal Pascal equalization across deep concave bowl
       const kDiffV = 1.85; // Vertical dome equalization (foot <-> shoulders)
       const kVentInterior = 0.020 + spinLuffLeak * 1.95;
       const luffEdgeKeep = lerp(0.48, 0.64, spinRunBlend) * clamp(1 - spinLuffLeak * 1.4, 0, 1);
       const leechEdgeKeep = clamp(lerp(0.54, 0.74, spinRunBlend) + spinLeechChoke * 0.10, 0.45, 0.80);
       const footEdgeKeep = 0.50;
-      const headEdgeKeep = 0.90; // Closed head dome traps pressure up into upper shoulders!
+      const headEdgeKeep = 0.90;
 
-      // Use Successive Over-Relaxation (SOR, ω = 1.58) so elliptic pressure waves converge cleanly
-      // across all 19 chord columns (from the windward pole pocket all the way into the leeward lobe!)
       const sorOmega = 1.58;
       for (let pass = 0; pass < 24; pass++) {
-        // Interior SOR relaxation
         for (let iv = 1; iv < this.segV; iv++) {
           if (iv / this.segV > this.snuffBottomV - 0.02) continue;
           const rowOff = iv * this.cols;
           for (let iu = 1; iu < this.segU; iu++) {
             const idx = rowOff + iu;
-            const pL = this.cavityCpField[idx - 1];
-            const pR = this.cavityCpField[idx + 1];
-            const pD = this.cavityCpField[idx - this.cols];
-            const pU = this.cavityCpField[idx + this.cols];
-            // Exposed cloth couples tightly to clean inflow; shadowed cloth acts as an impermeable
-            // concave wall that receives lateral pressure from the exposed windward pocket!
+            const pL = this.cavityTargetCp[idx - 1];
+            const pR = this.cavityTargetCp[idx + 1];
+            const pD = this.cavityTargetCp[idx - this.cols];
+            const pU = this.cavityTargetCp[idx + this.cols];
             const exp = this.cavityExposed[idx];
             const kSrc = 0.025 + 0.68 * exp * exp;
             const denom = 2 * (kDiffU + kDiffV) + kSrc + kVentInterior;
             const gsVal = (kDiffU * (pL + pR) + kDiffV * (pD + pU) + kSrc * this.cavityRamSrc[idx]) / denom;
-            const nextVal = this.cavityCpField[idx] + sorOmega * (gsVal - this.cavityCpField[idx]);
-            this.cavityCpField[idx] = nextVal > 0 ? nextVal : 0;
+            const nextVal = this.cavityTargetCp[idx] + sorOmega * (gsVal - this.cavityTargetCp[idx]);
+            this.cavityTargetCp[idx] = nextVal > 0 ? nextVal : 0;
           }
         }
-        // Open-edge venting boundary conditions (luff, leech, foot, head)
         for (let iv = 1; iv < this.segV; iv++) {
           const rowOff = iv * this.cols;
-          this.cavityCpField[rowOff] = this.cavityCpField[rowOff + 1] * luffEdgeKeep;
-          this.cavityCpField[rowOff + this.segU] = this.cavityCpField[rowOff + this.segU - 1] * leechEdgeKeep;
+          this.cavityTargetCp[rowOff] = this.cavityTargetCp[rowOff + 1] * luffEdgeKeep;
+          this.cavityTargetCp[rowOff + this.segU] = this.cavityTargetCp[rowOff + this.segU - 1] * leechEdgeKeep;
         }
         for (let iu = 0; iu < this.cols; iu++) {
-          this.cavityCpField[iu] = this.cavityCpField[this.cols + iu] * footEdgeKeep;
+          this.cavityTargetCp[iu] = this.cavityTargetCp[this.cols + iu] * footEdgeKeep;
           const headIdx = this.segV * this.cols + iu;
-          this.cavityCpField[headIdx] = this.cavityCpField[headIdx - this.cols] * headEdgeKeep;
+          this.cavityTargetCp[headIdx] = this.cavityTargetCp[headIdx - this.cols] * headEdgeKeep;
         }
+      }
+
+      // Step 1b-ii-b: Real Volumetric Canopy Inflation / Deflation Time Constant (Knacke / Wolf τ_fill = C·L/V)!
+      // Filling a ~60 m³ spinnaker dome with air takes real physical time (slower in light air & heavier 1.5 oz cloth,
+      // crisp in heavy breeze), while venting/collapsing dumps pressure 3–4× faster when the luff curls or blankets!
+      const freeSpd = Math.sqrt(freeSpdSq);
+      const clothWtFactor = 0.72 + (this.config.arealDensityKgM2 / 0.060) * 0.45;
+      const tauFill = clamp((5.4 / Math.max(1.8, freeSpd)) * clothWtFactor, 0.38, 2.4);
+      const tauVent = clamp(1.45 / Math.max(2.0, freeSpd), 0.14, 0.36);
+      const fillAlpha = fastCavityWarmup ? 1.0 : 1 - Math.exp(-tickDt / tauFill);
+      const ventAlpha = fastCavityWarmup ? 1.0 : 1 - Math.exp(-tickDt / tauVent);
+      for (let i = 0; i < this.nodeCount; i++) {
+        const tgt = this.cavityTargetCp[i];
+        const cur = this.cavityCpField[i];
+        const a = tgt >= cur ? fillAlpha : ventAlpha;
+        this.cavityCpField[i] = cur + (tgt - cur) * a;
       }
 
       // Step 1b-iii: Compute internal tangential cross-flow vector (-∇P_in) & global cavity telemetry!
@@ -1427,12 +1494,12 @@ export class SailClothSim {
       }
 
       // Real aerodynamic cavity-dump collapse propagation:
-      // Once >= 30% of the spinnaker luff folds inward (spinLuffLeak), caught air vents out the front,
-      // collapsing positive inflation across the entire canopy so the kite physically deflates & drops!
-      if (this.kind === 'spinnaker' && spinLuffLeak > 0.25) {
-        const dumpFrac = clamp((spinLuffLeak - 0.25) / 0.45, 0, 1);
-        baseCp *= lerp(1.0, 0.10, dumpFrac);
-        if (dumpFrac > 0.62 && uMid < 0.55) {
+      // Once >= 22% of the spinnaker luff folds inward (spinLuffLeak), caught air vents out the front,
+      // extinguishing positive inflation across the entire canopy so real gravity + sheet weight drops the kite!
+      if (this.kind === 'spinnaker' && spinLuffLeak > 0.22) {
+        const dumpFrac = clamp((spinLuffLeak - 0.22) / 0.42, 0, 1);
+        baseCp *= lerp(1.0, 0.0, dumpFrac);
+        if (dumpFrac > 0.58 && uMid < 0.58) {
           flowState = -1;
         }
       }
@@ -1509,16 +1576,45 @@ export class SailClothSim {
         }
       }
 
-      // Well-damped directional aerodynamic fluid damping:
-      // Snappy filling (0.68x) while solidly damping membrane oscillation & rebound (1.55x)!
-      const baseDampGain = this.kind === 'spinnaker' ? 1.85 : 2.15;
+      // Also bleed external positive pressure smoothly by volumetric cavity fill state during re-inflation
+      // so a freshly un-collapsed kite cannot snap full instantaneously before air fills the canopy!
+      if (this.kind === 'spinnaker' && cpPressure > 0 && !fastCavityWarmup) {
+        const volFillGate = clamp(0.28 + (triCavCp / 0.40) * 0.72, 0.28, 1.0);
+        cpPressure *= volFillGate;
+      }
+
+      // Physically grounded orientation- & flow-regime-aware normal aerodynamic damping (FSI added-air resistance):
+      // - Attached / pressurized canopies experience real unsteady-lift damping (~ρ V A v_n) from Δα = -v_n/V,
+      //   stronger when moving broadside into the air during inflation (1.25x -> weighty, organic fill!).
+      // - Collapsed, luffing, or blanketed cloth has NO attached circulation -> linear lifting-line damping
+      //   drops away leaving true bluff-body quadratic air drag (~0.65 ρ A |v_n| v_n), so real fabric +
+      //   sheet gravity drops a collapsed kite briskly instead of floating in slow-motion molasses!
+      const baseDampGain = this.kind === 'spinnaker' ? 1.80 : 2.15;
       const totalPressurePa = q * cpPressure + internalCavPa;
       const isFillingWithWind = clothVn * totalPressurePa > 0;
-      const effDampGain = isFillingWithWind ? baseDampGain * 0.68 : baseDampGain * 1.55;
+      const effDampGain =
+        this.kind === 'spinnaker'
+          ? isFillingWithWind
+            ? baseDampGain * 1.25
+            : baseDampGain * 0.72
+          : isFillingWithWind
+            ? baseDampGain * 0.85
+            : baseDampGain * 1.35;
       // Extra damping on tiny upper-head spinnaker triangles near the head shackle to prevent high-v whipping
-      const headCalm = this.kind === 'spinnaker' && vMid > 0.74 ? 1 + (vMid - 0.74) * 7.5 : 1.0;
-      const dampSpd = this.kind === 'spinnaker' ? Math.max(relSpd, Math.sqrt(freeSpdSq) * clamp(triCavCp * 1.5, 0, 0.75)) : relSpd;
-      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(3.0, dampSpd * effDampGain) * headCalm;
+      const headCalm = this.kind === 'spinnaker' && vMid > 0.74 ? 1 + (vMid - 0.74) * 6.5 : 1.0;
+      const dampSpd =
+        this.kind === 'spinnaker'
+          ? Math.max(relSpd, Math.sqrt(freeSpdSq) * clamp(triCavCp * 1.35, 0, 0.70))
+          : relSpd;
+      const spinAttachDamp =
+        this.kind === 'spinnaker'
+          ? clamp(Math.max(smoothAttach, triCavCp * 1.65), 0.08, 1.0)
+          : 1.0;
+      const minLinearSpd = this.kind === 'spinnaker' ? lerp(0.18, 0.95, spinAttachDamp) : 2.4;
+      const linAeroDamp = Math.max(minLinearSpd, dampSpd * effDampGain * spinAttachDamp);
+      const quadBluffDamp = Math.abs(clothVn) * (this.kind === 'spinnaker' ? 0.65 : 0.85);
+      const dampForce =
+        -clothVn * area * AIR_DENSITY * (linAeroDamp + quadBluffDamp) * headCalm;
       const normalForceMag = totalPressurePa * area * this.config.aeroLoadScale + dampForce;
 
       // Apply internal inflation pressure strictly along the TRUE outward normal on spinnakers
@@ -1538,9 +1634,9 @@ export class SailClothSim {
       // Real Spinnaker Upward Aerodynamic Lift Vector:
       // Pressurized concave canopy generates upward lift across BOTH exposed and cross-pressurized halves!
       if (this.kind === 'spinnaker' && normalForceMag > 0 && triCavCp > 0.08 && nonLuffAttach > 0.02) {
-        const effAirSpd = Math.max(relSpd, Math.sqrt(freeSpdSq) * clamp(triCavCp * 1.8, 0, 0.9));
-        const breezeLiftRamp = clamp((effAirSpd - 1.35) / 1.55, 0.12, 1.0);
-        const upLiftGain = (0.37 + 0.22 * vMid) * clamp((triCavCp - 0.08) / 0.28, 0, 1) * breezeLiftRamp * nonLuffAttach;
+        const effAirSpd = Math.max(relSpd, Math.sqrt(freeSpdSq) * clamp(triCavCp * 1.9, 0, 0.95));
+        const breezeLiftRamp = clamp((effAirSpd - 0.98) / 1.18, 0.14, 1.0);
+        const upLiftGain = (0.49 + 0.25 * vMid) * clamp((triCavCp - 0.08) / 0.25, 0, 1) * breezeLiftRamp * nonLuffAttach;
         fy += normalForceMag * upLiftGain;
       }
 
