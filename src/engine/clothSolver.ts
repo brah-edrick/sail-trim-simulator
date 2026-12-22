@@ -106,7 +106,6 @@ export class SailClothSim {
   // Cyclic oscillation / corner wig-out detector buffers
   private readonly prevFrameVel: Float32Array;
   private readonly frameStartPos: Float32Array;
-  private readonly preCollisionPos: Float32Array;
   private readonly oscEnergy: Float32Array;
 
   // Per-vertex live aerodynamic diagnostics (drives pressure heatmap + real physics telltales!)
@@ -172,7 +171,6 @@ export class SailClothSim {
     this.normals = new Float32Array(this.nodeCount * 3);
     this.prevFrameVel = new Float32Array(this.nodeCount * 3);
     this.frameStartPos = new Float32Array(this.nodeCount * 3);
-    this.preCollisionPos = new Float32Array(this.nodeCount * 3);
     this.oscEnergy = new Float32Array(this.nodeCount);
 
     this.vertexFlowState = new Float32Array(this.nodeCount);
@@ -700,10 +698,6 @@ export class SailClothSim {
         }
       }
 
-      // Velocity-safe collision projection:
-      // Record pre-collision solved position so collision shoves NEVER inject explosive bounce velocity
-      // (the #1 cause of cyclic corner wig-out when a tether pulls a corner against a rig/forestay collider!)
-      this.preCollisionPos.set(this.pos);
       if (this.resolveCollision) {
         for (let iv = 0; iv < this.rows; iv++) {
           const v = iv / this.segV;
@@ -715,36 +709,12 @@ export class SailClothSim {
         }
       }
 
-      // 3e. Update velocities from XPBD position deltas without collision-bounce amplification
+      // 3e. Update velocities from XPBD position deltas
       for (let i = 0; i < this.nodeCount; i++) {
         const i3 = i * 3;
-        const cdx = this.pos[i3] - this.preCollisionPos[i3];
-        const cdy = this.pos[i3 + 1] - this.preCollisionPos[i3 + 1];
-        const cdz = this.pos[i3 + 2] - this.preCollisionPos[i3 + 2];
-        const colDist = Math.hypot(cdx, cdy, cdz);
-
-        if (colDist > 1e-4) {
-          // Use pre-collision velocity and strip inward normal component (zero restitution, gentle slide friction)
-          let vx = (this.preCollisionPos[i3] - this.prevPos[i3]) * invSubDt;
-          let vy = (this.preCollisionPos[i3 + 1] - this.prevPos[i3 + 1]) * invSubDt;
-          let vz = (this.preCollisionPos[i3 + 2] - this.prevPos[i3 + 2]) * invSubDt;
-          const nx = cdx / colDist;
-          const ny = cdy / colDist;
-          const nz = cdz / colDist;
-          const vn = vx * nx + vy * ny + vz * nz;
-          if (vn < 0) {
-            vx -= nx * vn;
-            vy -= ny * vn;
-            vz -= nz * vn;
-          }
-          this.vel[i3] = vx * 0.82;
-          this.vel[i3 + 1] = vy * 0.82;
-          this.vel[i3 + 2] = vz * 0.82;
-        } else {
-          this.vel[i3] = (this.pos[i3] - this.prevPos[i3]) * invSubDt;
-          this.vel[i3 + 1] = (this.pos[i3 + 1] - this.prevPos[i3 + 1]) * invSubDt;
-          this.vel[i3 + 2] = (this.pos[i3 + 2] - this.prevPos[i3 + 2]) * invSubDt;
-        }
+        this.vel[i3] = (this.pos[i3] - this.prevPos[i3]) * invSubDt;
+        this.vel[i3 + 1] = (this.pos[i3 + 1] - this.prevPos[i3 + 1]) * invSubDt;
+        this.vel[i3 + 2] = (this.pos[i3 + 2] - this.prevPos[i3 + 2]) * invSubDt;
       }
     }
 

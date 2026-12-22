@@ -254,133 +254,19 @@ export function clampSpinVertexOutOfForetriangle(
   // Smoothly taper forward clearance near the very head (v -> 1) where the halyard attaches
   const headFade = 1 - 0.5 * Math.pow(clamp(v, 0, 1), 3);
   const minClearance = 0.28 * headFade;
-  let outX = x;
-  let outY = y;
-  let outZ = z;
-  const dx = outX - fx;
+  const dx = x - fx;
 
-  // 1. Foretriangle keep-out: the foretriangle is the centerline plane between forestay & mast.
+  // Foretriangle keep-out: the foretriangle is the centerline plane between forestay & mast.
   // At dx = 0 (forestay), z MUST stay strictly forward of (fz - minClearance).
   // Outside the bow beam (|dx| >= 1.5m), opens freely aft so reaching Asym & Sym clews & leeches are never pinched forward!
   const zLimit = fz - minClearance + 2.4 * dx * dx;
-  if (outZ > zLimit) outZ = zLimit;
+  const outZ = z > zLimit ? zLimit : z;
 
-  // 2. Direct 3D cylinder clearance around the actual sagging forestay wire (no cloth wrapping through stay!)
-  if (outY <= forestayTop[1] + 0.15) {
-    const rStay = Math.hypot(outX - fx, outZ - fz);
-    const stayMinR = 0.18 * headFade;
-    if (rStay < stayMinR) {
-      if (rStay > 1e-4) {
-        const push = stayMinR / rStay;
-        outX = fx + (outX - fx) * push;
-        outZ = fz + (outZ - fz) * push;
-      } else {
-        outZ = fz - stayMinR;
-      }
-    }
-  }
+  // Also keep spinnaker foot clear above the foredeck/bowsprit
+  const minDeckClearY = deckY + 0.14;
+  const outY = outZ > BOAT_DIMS.bowZ - 0.3 && Math.abs(x) < 1.5 && y < minDeckClearY ? minDeckClearY : y;
 
-  // 3. Mast & Leeward/Windward Shroud + Spreader clearance (when spinnaker sweeps aft on tight reaches or collapse!)
-  if (outZ > BOAT_DIMS.mastBaseZ - 0.5 && outY < rig.mastBaseY + rig.mastHeight - 0.3) {
-    const mastT = clamp((outY - rig.mastBaseY) / rig.mastHeight, 0, 1);
-    const mastPt = getMastPoint(rig, mastT);
-    const dxM = outX - mastPt[0];
-    const dzM = outZ - mastPt[2];
-    const rM = Math.hypot(dxM, dzM);
-    if (rM < 0.26 && v < 0.94) {
-      outX = mastPt[0] + (dxM >= 0 ? 1 : -1) * 0.26;
-    }
-
-    // Keep spinnaker cloth cleanly outside shrouds/spreaders when passing near chainplates
-    const sp0 = BOAT_DIMS.spreaders[0];
-    const r0 = getMastPoint(rig, sp0.t);
-    const sp1 = BOAT_DIMS.spreaders[1];
-    const r1 = getMastPoint(rig, sp1.t);
-    if (outZ > mastPt[2] - 0.22 && outZ < mastPt[2] + 0.85 && outY > BOAT_DIMS.shroudChainplateY && outY < r1[1] + 1.5) {
-      const fLow = clamp((outY - BOAT_DIMS.shroudChainplateY) / Math.max(0.1, r0[1] - BOAT_DIMS.shroudChainplateY), 0, 1);
-      const shroudHalfW =
-        outY <= r0[1]
-          ? lerp(BOAT_DIMS.shroudChainplateX, sp0.span, fLow)
-          : lerp(sp0.span, sp1.span, clamp((outY - r0[1]) / Math.max(0.1, r1[1] - r0[1]), 0, 1));
-      if (Math.abs(outX) < shroudHalfW + 0.16) {
-        outX = (outX === 0 ? leewardSign : Math.sign(outX)) * (shroudHalfW + 0.16);
-      }
-    }
-  }
-
-  // 4. Keep spinnaker foot & lower cloth cleanly above the foredeck, bowsprit, and cabin coachroof!
-  const cabinRoofY =
-    outZ > -3.1 && outZ < 1.2 && Math.abs(outX) < 1.35 ? 1.88 : deckY + 0.16;
-  if (outZ > BOAT_DIMS.bowZ - 0.35 && Math.abs(outX) < 1.75 && outY < cabinRoofY) {
-    outY = cabinRoofY;
-  }
-
-  return [outX, outY, outZ];
-}
-
-/**
- * Keeps Genoa cloth vertices clear of the forestay wire (when aft of luff), mast tube,
- * swept spreaders, cap shrouds, and deck/coachroof!
- */
-export function clampGenoaVertexToRig(
-  rig: RigState,
-  x: number,
-  y: number,
-  z: number,
-  sideSign: number,
-  u: number,
-  v: number
-): [number, number, number] {
-  if (u <= 0.01) return [x, y, z];
-
-  let outX = x;
-  let outY = y;
-  let outZ = z;
-
-  // 1. Deck & Coachroof clearance
-  const minRoofY =
-    outZ > -3.0 && outZ < 1.3 && Math.abs(outX) < 1.32 ? 1.92 : BOAT_DIMS.deckY + 0.28;
-  if (outY < minRoofY) outY = minRoofY;
-
-  // 2. Mast tube clearance (prevent overlapping genoa passing through mast)
-  const mastT = clamp((outY - rig.mastBaseY) / rig.mastHeight, 0, 1);
-  const mastPt = getMastPoint(rig, mastT);
-  const dxM = outX - mastPt[0];
-  const dzM = outZ - mastPt[2];
-  const rM = Math.hypot(dxM, dzM);
-  if (rM < 0.24 && v < 0.94) {
-    outX = mastPt[0] + sideSign * 0.24;
-  }
-
-  // 3. Swept Spreader & Shroud clearance on active side (overlapping genoa wraps smoothly outside spreaders!)
-  const sp0 = BOAT_DIMS.spreaders[0];
-  const sp1 = BOAT_DIMS.spreaders[1];
-  const r0 = getMastPoint(rig, sp0.t);
-  const r1 = getMastPoint(rig, sp1.t);
-  const topT = Math.min(0.97, rig.forestayMastT + 0.02);
-  const rTop = getMastPoint(rig, topT);
-
-  if (outY > BOAT_DIMS.shroudChainplateY + 0.1 && outY < rTop[1] - 0.15 && outZ > mastPt[2] - 0.12 && outZ < mastPt[2] + 0.95) {
-    let capX: number;
-    if (outY <= r0[1]) {
-      const f = clamp((outY - BOAT_DIMS.shroudChainplateY) / Math.max(0.1, r0[1] - BOAT_DIMS.shroudChainplateY), 0, 1);
-      capX = lerp(BOAT_DIMS.shroudChainplateX, sp0.span, f);
-    } else if (outY <= r1[1]) {
-      const f = clamp((outY - r0[1]) / Math.max(0.1, r1[1] - r0[1]), 0, 1);
-      capX = lerp(sp0.span, sp1.span, f);
-    } else {
-      const f = clamp((outY - r1[1]) / Math.max(0.1, rTop[1] - r1[1]), 0, 1);
-      capX = lerp(sp1.span, 0.12, f);
-    }
-    // Check if genoa cloth is near the spreader tip zone (outside inner chainplate clearance)
-    const minOutX = capX + 0.11;
-    if (outX * sideSign > 0.25 && outX * sideSign < minOutX && outY > r0[1] - 0.35) {
-      // Push smoothly outside the swept spreader tips!
-      outX = sideSign * minOutX;
-    }
-  }
-
-  return [outX, outY, outZ];
+  return [x, outY, outZ];
 }
 
 export function wrapAngleRad(rad: number): number {
