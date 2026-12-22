@@ -1,15 +1,20 @@
 import './styles.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { SailPhysicsEngine } from './engine/sailEngine';
+import { LiveSailTelemetry, SailPhysicsEngine } from './engine/sailEngine';
 import { createInitialState, degToRad, radToDeg, solvePhysics, wrapAngleRad } from './physics';
 import { createBoatScene } from './scene/boat';
 import { createControlLinesVisualizer } from './scene/controlLines';
 import { createEnvironment } from './scene/environment';
 import { createSailsScene } from './scene/sails';
 import { createTelltalesAndFlow } from './scene/telltales';
-import { CameraPreset, getSailCapabilities } from './types';
-import { loadSavedSettings, saveSettings } from './storage';
+import { CameraPreset, PhysicsOutput, getSailCapabilities } from './types';
+import {
+  buildDevExportSnapshot,
+  importDevSettingsJson,
+  loadSavedSettings,
+  saveSettings,
+} from './storage';
 import { initUI } from './ui';
 
 const container = document.getElementById('viewport')!;
@@ -201,6 +206,10 @@ function stepManeuver(dt: number) {
   }
 }
 
+// Latest live physics/cloth frame for dev snapshot export
+let latestPhys: PhysicsOutput | null = null;
+let latestLive: LiveSailTelemetry | null = null;
+
 // --- Initialize UI ---
 const ui = initUI(
   state,
@@ -212,6 +221,16 @@ const ui = initUI(
     },
     onStartManeuver: (type) => startManeuver(type),
     onStateChanged: () => scheduleSaveSettings(),
+    onGetDevExportJson: () => buildDevExportSnapshot(state, activeCameraPreset, latestPhys, latestLive),
+    onImportDevJson: (jsonText) => {
+      const res = importDevSettingsJson(state, jsonText, activeCameraPreset);
+      if (res.ok) {
+        activeCameraPreset = res.cameraPreset;
+        setCameraPreset(activeCameraPreset, true);
+        saveSettings(state, activeCameraPreset);
+      }
+      return res;
+    },
   },
   activeCameraPreset
 );
@@ -272,6 +291,8 @@ function animate() {
   controls.update();
 
   // 7. Sync HUD telemetry + live VSPARS draft scan
+  latestPhys = phys;
+  latestLive = liveTelemetry;
   ui.syncTelemetry(phys, liveTelemetry);
 
   renderer.render(scene, camera);

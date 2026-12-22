@@ -99,6 +99,13 @@
           <button class="chip-btn toggle active" data-toggle="compass">Wind Ring</button>
           <button class="chip-btn toggle" data-toggle="darkMode">Dark Mode</button>
         </div>
+        <div class="toolbar-divider"></div>
+        <div class="toolbar-group">
+          <span class="toolbar-label">DEV</span>
+          <button id="btn-dev-export" class="chip-btn dev-btn" title="Export or load settings &amp; live telemetry JSON for debugging">
+            Export JSON
+          </button>
+        </div>
       </div>
 
       <!-- Right Control Panel -->
@@ -169,6 +176,46 @@
 
         <div id="controls-scroll" class="controls-scroll"></div>
       </aside>
+
+      <!-- Dev Settings Export / Import Modal -->
+      <div
+        id="dev-modal-backdrop"
+        class="dev-modal-backdrop hidden"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dev-modal-title"
+      >
+        <div class="dev-modal glass-panel">
+          <div class="dev-modal-header">
+            <div class="dev-modal-title-wrap">
+              <span class="brand-dot"></span>
+              <h2 id="dev-modal-title">Dev Settings Snapshot</h2>
+              <span id="dev-modal-status" class="dev-status-pill hidden"></span>
+            </div>
+            <button id="btn-dev-close" class="dev-close-btn" title="Close (Esc)" aria-label="Close">×</button>
+          </div>
+          <p class="dev-modal-hint">
+            Copy this JSON to share exact rig, wind, slider &amp; live physics telemetry — or paste a snapshot below and click <strong>Load JSON</strong> to reproduce it.
+          </p>
+          <textarea id="dev-json-textarea" class="dev-json-textarea" spellcheck="false"></textarea>
+          <div class="dev-modal-actions">
+            <button id="btn-dev-refresh" class="chip-btn" title="Re-capture current live settings &amp; telemetry">
+              Refresh
+            </button>
+            <div class="dev-modal-actions-right">
+              <button id="btn-dev-load" class="chip-btn" title="Apply the JSON above into the simulator">
+                Load JSON
+              </button>
+              <button id="btn-dev-download" class="chip-btn" title="Download snapshot as a .json file">
+                Download .json
+              </button>
+              <button id="btn-dev-copy" class="chip-btn active" title="Copy JSON snapshot to clipboard">
+                Copy JSON
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script type="module" src="/src/main.ts"></script>

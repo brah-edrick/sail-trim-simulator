@@ -23,6 +23,8 @@ export interface UIActions {
   onSelectCamera: (preset: CameraPreset) => void;
   onStartManeuver: (type: 'tack' | 'gybe') => void;
   onStateChanged: () => void;
+  onGetDevExportJson: () => string;
+  onImportDevJson: (jsonText: string) => { ok: boolean; cameraPreset: CameraPreset; error?: string };
 }
 
 export interface UIController {
@@ -73,6 +75,16 @@ export function initUI(
 
   const camBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-cam]'));
   const toggleBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-toggle]'));
+
+  const btnDevExport = document.getElementById('btn-dev-export') as HTMLButtonElement;
+  const devModalBackdrop = document.getElementById('dev-modal-backdrop')!;
+  const devModalStatus = document.getElementById('dev-modal-status')!;
+  const devJsonTextarea = document.getElementById('dev-json-textarea') as HTMLTextAreaElement;
+  const btnDevClose = document.getElementById('btn-dev-close') as HTMLButtonElement;
+  const btnDevRefresh = document.getElementById('btn-dev-refresh') as HTMLButtonElement;
+  const btnDevLoad = document.getElementById('btn-dev-load') as HTMLButtonElement;
+  const btnDevDownload = document.getElementById('btn-dev-download') as HTMLButtonElement;
+  const btnDevCopy = document.getElementById('btn-dev-copy') as HTMLButtonElement;
 
   const sliderInputs = new Map<string, { input: HTMLInputElement; valEl: HTMLSpanElement }>();
 
@@ -309,6 +321,116 @@ export function initUI(
       actions.onStateChanged();
     });
   }
+
+  // --- Dev Settings Export / Import Modal ---
+  let devStatusTimer: number | null = null;
+  function setDevStatus(message: string, kind: 'ok' | 'err') {
+    if (devStatusTimer !== null) {
+      window.clearTimeout(devStatusTimer);
+      devStatusTimer = null;
+    }
+    devModalStatus.textContent = message;
+    devModalStatus.className = `dev-status-pill ${kind}`;
+    devStatusTimer = window.setTimeout(() => {
+      devModalStatus.classList.add('hidden');
+      devStatusTimer = null;
+    }, 3500);
+  }
+
+  async function copyDevJsonToClipboard(text: string): Promise<boolean> {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      devJsonTextarea.focus();
+      devJsonTextarea.select();
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    }
+  }
+
+  async function openDevExportModal() {
+    const json = actions.onGetDevExportJson();
+    devJsonTextarea.value = json;
+    devModalBackdrop.classList.remove('hidden');
+    devJsonTextarea.focus();
+    devJsonTextarea.setSelectionRange(0, json.length);
+    const copied = await copyDevJsonToClipboard(json);
+    if (copied) {
+      setDevStatus('✓ Copied to clipboard', 'ok');
+    } else {
+      setDevStatus('Ready to copy', 'ok');
+    }
+  }
+
+  function closeDevExportModal() {
+    devModalBackdrop.classList.add('hidden');
+  }
+
+  btnDevExport.addEventListener('click', () => {
+    void openDevExportModal();
+  });
+
+  btnDevClose.addEventListener('click', closeDevExportModal);
+  devModalBackdrop.addEventListener('click', (e) => {
+    if (e.target === devModalBackdrop) closeDevExportModal();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !devModalBackdrop.classList.contains('hidden')) {
+      closeDevExportModal();
+    }
+  });
+
+  btnDevRefresh.addEventListener('click', () => {
+    devJsonTextarea.value = actions.onGetDevExportJson();
+    setDevStatus('✓ Snapshot refreshed', 'ok');
+  });
+
+  btnDevCopy.addEventListener('click', async () => {
+    const copied = await copyDevJsonToClipboard(devJsonTextarea.value);
+    setDevStatus(copied ? '✓ Copied to clipboard' : 'Select & press Ctrl/Cmd+C', copied ? 'ok' : 'err');
+  });
+
+  btnDevDownload.addEventListener('click', () => {
+    const json = devJsonTextarea.value.trim() || actions.onGetDevExportJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const twa = Math.abs(Math.round(state.signedTwaDeg));
+    const tws = Math.round(state.twsKnots);
+    a.href = url;
+    a.download = `sail-snapshot-${state.foresail}-${twa}deg-${tws}kt.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setDevStatus('✓ Downloaded .json', 'ok');
+  });
+
+  btnDevLoad.addEventListener('click', () => {
+    const res = actions.onImportDevJson(devJsonTextarea.value);
+    if (!res.ok) {
+      setDevStatus(res.error ?? 'Failed to load JSON', 'err');
+      return;
+    }
+    for (const btn of camBtns) {
+      btn.classList.toggle('active', btn.dataset.cam === res.cameraPreset);
+    }
+    for (const btn of toggleBtns) {
+      const key = btn.dataset.toggle as keyof VisualToggles;
+      btn.classList.toggle('active', Boolean(state.toggles[key]));
+    }
+    updateWindSliderLabels();
+    rebuildControls();
+    syncSlidersFromState();
+    setDevStatus('✓ Settings applied', 'ok');
+  });
 
   // --- Point of Sail Buttons (Context-filtered so invalid points of sail are NEVER shown!) ---
   function rebuildPosButtons() {
