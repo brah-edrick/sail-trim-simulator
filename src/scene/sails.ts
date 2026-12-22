@@ -153,7 +153,7 @@ export function createSailsScene(): SailsSceneHandle {
   group.add(reefBundleMesh);
 
   const reefTieMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 });
-  const reefTies: THREE.Mesh[] = Array.from({ length: 4 }, () => {
+  const reefTies: THREE.Mesh[] = Array.from({ length: 5 }, () => {
     const m = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.015, 6, 12), reefTieMat);
     m.visible = false;
     group.add(m);
@@ -207,6 +207,7 @@ export function createSailsScene(): SailsSceneHandle {
   let pressureEnabled = false;
   let darkModeEnabled = false;
   let activeSpinTexKey = '';
+  let lastMainReefCutV = -1;
 
   const syncClothToGeometry = (
     sim: SailClothSim,
@@ -315,16 +316,33 @@ export function createSailsScene(): SailsSceneHandle {
     // 1. Mainsail cloth & Reef Bundle
     mainMesh.visible = phys.main.active;
     if (phys.main.active) {
+      const m = phys.main;
+      // Crop/CHOP mainsail UVs vertically [reefCutV..1.0] so battens, draft stripes & reef lines
+      // physically drop down onto the boom instead of shrinking/scaling with the sail!
+      if (m.reefCutV !== lastMainReefCutV) {
+        lastMainReefCutV = m.reefCutV;
+        const uvAttr = mainGeo.getAttribute('uv') as THREE.BufferAttribute;
+        const uvArr = uvAttr.array as Float32Array;
+        for (let iv = 0; iv <= MAIN_SIM_V; iv++) {
+          const vAct = iv / MAIN_SIM_V;
+          const vFull = lerp(m.reefCutV, 1.0, vAct);
+          for (let iu = 0; iu <= MAIN_SIM_U; iu++) {
+            const idx = iv * (MAIN_SIM_U + 1) + iu;
+            uvArr[idx * 2 + 1] = vFull;
+          }
+        }
+        uvAttr.needsUpdate = true;
+      }
+
       syncClothToGeometry(engine.mainSim, mainGeo, showPressure);
 
-      const m = phys.main;
       const showReef = m.reefLevel > 0;
       reefBundleMesh.visible = showReef;
       if (showReef) {
         const gooseneck = boat.getGooseneckPos();
         const clewT = getMainClewT(state.main.outhaul, m.footScale);
         const clewPos = boat.getBoomPoint(clewT);
-        const bundleRadius = m.reefLevel === 1 ? 0.095 : 0.145;
+        const bundleRadius = m.reefLevel === 1 ? 0.095 : m.reefLevel === 2 ? 0.135 : 0.175;
         for (let i = 0; i < reefPts.length; i++) {
           const f = i / (reefPts.length - 1);
           const p = boat.getBoomPoint(0.03 + f * (clewT - 0.03));
@@ -341,7 +359,7 @@ export function createSailsScene(): SailsSceneHandle {
         for (let i = 0; i < reefTies.length; i++) {
           const tie = reefTies[i];
           tie.visible = true;
-          const tFrac = 0.18 + (i / (reefTies.length - 1)) * 0.64;
+          const tFrac = 0.14 + (i / (reefTies.length - 1)) * 0.72;
           const p = boat.getBoomPoint(tFrac * clewT);
           tie.position.set(p.x, p.y + 0.09 + bundleRadius * 0.55, p.z);
           tie.scale.setScalar(bundleRadius / 0.105);
@@ -734,6 +752,32 @@ function createSailTexture(kind: 'main' | 'genoa' | 'staysail', withStripes: boo
       const startX = i >= 2 ? 0 : size * 0.45;
       ctx.fillRect(startX, y - 5, size - startX, 10);
     }
+
+    // Crisp slab-reef cringle bands & tie grommets at Reef 1 (18%), Reef 2 (36%), Reef 3 (54%)
+    // so chopping the bottom of the sail reads unmistakably on screen!
+    const reefVs = [0.18, 0.36, 0.54];
+    ctx.save();
+    ctx.setLineDash([12, 12]);
+    ctx.strokeStyle = darkMode ? 'rgba(148,163,184,0.36)' : 'rgba(71,85,105,0.32)';
+    ctx.lineWidth = 2.5;
+    for (const rv of reefVs) {
+      const y = (1 - rv) * size;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(size, y);
+      ctx.stroke();
+
+      // Reinforced luff tack cringle & leech clew cringle rings + intermediate tie points
+      ctx.setLineDash([]);
+      ctx.fillStyle = darkMode ? 'rgba(226,232,240,0.45)' : 'rgba(30,41,59,0.45)';
+      for (const rx of [0.025, 0.28, 0.52, 0.76, 0.975]) {
+        ctx.beginPath();
+        ctx.arc(rx * size, y, rx < 0.05 || rx > 0.95 ? 9 : 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.setLineDash([12, 12]);
+    }
+    ctx.restore();
   }
 
   if (withStripes) {

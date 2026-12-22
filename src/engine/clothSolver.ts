@@ -203,6 +203,12 @@ export class SailClothSim {
     return iv * this.cols + iu;
   }
 
+  /** Update active batten rows before rebuilding cut (used when slab reefing chops lower battens off). */
+  setBattens(battenRows: number[], battenStartU: number[]): void {
+    this.config.battenRows = battenRows;
+    this.config.battenStartU = battenStartU;
+  }
+
   /**
    * Initialize (or rebuild when sail cut / rig / reef changes) the cloth's 3D rest geometry
    * and build all warp, weft, shear, batten, and edge-tape constraints from that real cut!

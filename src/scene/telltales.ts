@@ -254,12 +254,16 @@ export function createTelltalesAndFlow(): TelltalesHandle {
 
     const lee = phys.leewardSign;
 
-    // --- Update Mainsail Telltales (driven by REAL simulated triangle flow!) ---
+    // --- Update Mainsail Telltales (mapped from full-sail batten heights; lower ribbons hide when reefed!) ---
+    const mainCutV = phys.main.reefCutV;
     for (let i = 0; i < mainHeights.length; i++) {
       const r = mainLeechRibbons[i];
-      r.mesh.visible = phys.main.active && state.toggles.telltales;
+      const vFull = mainHeights[i];
+      const aboveReef = vFull > mainCutV + 0.03;
+      r.mesh.visible = phys.main.active && state.toggles.telltales && aboveReef;
       if (!r.mesh.visible) continue;
-      const sample = sails.sampleMain(1.0, mainHeights[i]);
+      const vAct = (vFull - mainCutV) / Math.max(0.1, 1 - mainCutV);
+      const sample = sails.sampleMain(1.0, vAct);
       const normalOut = sample.normalLeeward.clone();
       if (normalOut.x * lee < 0) normalOut.negate();
       updateRibbon(

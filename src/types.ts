@@ -4,7 +4,7 @@ export type ForesailType = 'none' | 'genoa' | 'asym' | 'sym' | 'asym_pole';
 export type SpinnakerType = 'none' | 'asym' | 'sym' | 'asym_pole';
 export type AsymCutId = 'A1' | 'A2' | 'A3' | 'A4';
 export type SymCutId = 'S1' | 'S2' | 'S3' | 'S4';
-export type MainReefLevel = 0 | 1 | 2;
+export type MainReefLevel = 0 | 1 | 2 | 3;
 
 export interface KiteCutSpec {
   id: AsymCutId | SymCutId;
@@ -338,9 +338,10 @@ export interface RigState {
 export interface MainAeroState {
   active: boolean;
   reefLevel: MainReefLevel;
-  hoistScale: number;        // 1.0 full, 0.78 Reef 1, 0.58 Reef 2
-  footScale: number;         // 1.0 full, 0.87 Reef 1, 0.73 Reef 2
-  roachScale: number;        // Larger roach on fractional rig, narrower on masthead rig
+  reefCutV: number;          // Fraction of full mainsail chopped off bottom (0, 0.18, 0.36, 0.54)
+  hoistScale: number;        // 1 - reefCutV (1.00 Full, 0.82 Reef 1, 0.64 Reef 2, 0.46 Reef 3)
+  footScale: number;         // Exact full-sail chord ratio at vFull = reefCutV
+  roachScale: number;        // Rig roach factor (constant across reefs — sail is chopped, not scaled!)
   boomAngleRad: number;      // Signed yaw from centerline (leeward side)
   boomPitchRad: number;      // Slight upward lift when sheet & vang eased
   travelerX: number;         // Car X position on track

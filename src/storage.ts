@@ -73,7 +73,7 @@ export function loadSavedSettings(state: AppState): CameraPreset {
     }
     state.bowsprit = boolOr(parsed.bowsprit, state.bowsprit);
     state.mainUp = boolOr(parsed.mainUp, state.mainUp);
-    if (parsed.mainReef === 0 || parsed.mainReef === 1 || parsed.mainReef === 2) {
+    if (parsed.mainReef === 0 || parsed.mainReef === 1 || parsed.mainReef === 2 || parsed.mainReef === 3) {
       state.mainReef = parsed.mainReef;
     }
     if (VALID_FORESAILS.includes(parsed.foresail as ForesailType)) {

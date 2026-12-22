@@ -237,7 +237,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     const boomEnd = boat.getBoomPoint(0.98);
     const fullMainSpanT = 0.985 - BOAT_DIMS.gooseneckT;
     const reefedMainMaxT = Math.max(
-      BOAT_DIMS.gooseneckT + 0.25,
+      BOAT_DIMS.gooseneckT + 0.20,
       BOAT_DIMS.gooseneckT + fullMainSpanT * phys.main.hoistScale - phys.main.headDrop / rig.mastHeight
     );
     const mainHead = getMastPoint(rig, reefedMainMaxT);

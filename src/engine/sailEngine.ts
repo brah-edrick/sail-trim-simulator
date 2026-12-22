@@ -4,6 +4,7 @@ import {
   clampMainVertexToRig,
   clampSpinVertexOutOfForetriangle,
   getForestayPoint,
+  getFullMainChord,
   getMainClewT,
   getMastPoint,
   getStaysailStayPoint,
@@ -242,7 +243,9 @@ export class SailPhysicsEngine {
       signedTwaDeg: state.signedTwaDeg,
       boatSpeedKnots: phys.boatSpeedKnots,
       timeSec,
+      rigType: phys.rig.rigType,
       mainActive: phys.main.active,
+      mainReefCutV: phys.main.reefCutV,
       mainBoomAngleRad: phys.main.boomAngleRad,
       mainTwistRad: phys.main.twistRad,
       mainTopY: mainTopPt[1],
@@ -315,25 +318,29 @@ export class SailPhysicsEngine {
     const boomTopOffset = m.reefLevel > 0 ? 0.14 + m.reefLevel * 0.04 : 0.08;
 
     const fullSpanT = 0.985 - BOAT_DIMS.gooseneckT;
+    const reefCutV = m.reefCutV;
     const reefedMaxT = BOAT_DIMS.gooseneckT + fullSpanT * m.hoistScale;
     const headDropT = m.headDrop / rig.mastHeight;
-    const activeMaxT = Math.max(BOAT_DIMS.gooseneckT + 0.25, reefedMaxT - headDropT);
+    const activeMaxT = Math.max(BOAT_DIMS.gooseneckT + 0.20, reefedMaxT - headDropT);
+    const fullFootAtCut = getFullMainChord(rig.rigType, reefCutV);
+    const outhaulDeltaFoot = baseFootHoriz - fullFootAtCut;
 
     // Cut key: rebuild unstretched cloth rest lengths ONLY when rig type or reef level changes!
-    // Notice: backstay mast bend, outhaul, halyard, cunningham, leech line do NOT rebuild the cut —
-    // they physically DEFORM the constant-cut cloth membrane!
+    // Real slab reefing CHOPS the bottom `reefCutV` off the full mainsail:
+    // every row v in [0,1] maps to exact full-sail coordinate vFull = lerp(reefCutV, 1, v),
+    // preserving the exact unscaled upper chord, headboard width, upper camber, and upper battens!
     const cutKey = `${rig.rigType}_${m.reefLevel}`;
     const evalCutShape = (u: number, v: number, useCurrentMast: boolean): [number, number, number] => {
-      // Unbent straight reference mast for rest-length cut (with built-in luff round that backstay bend removes!)
       const refRig: RigState = useCurrentMast
         ? rig
         : { ...rig, mastBend: 0.06, mastRakeRad: 0.03 };
+      const vFull = lerp(reefCutV, 1.0, v);
       const mastT = lerp(BOAT_DIMS.gooseneckT, useCurrentMast ? activeMaxT : reefedMaxT, v);
       const luff = getMastPoint(refRig, mastT);
-      const refFoot = BOAT_DIMS.boomLength * 0.94 * m.footScale;
-      const footLen = useCurrentMast ? baseFootHoriz : refFoot;
-      const roach = 0.56 * m.roachScale * Math.sin(Math.PI * Math.pow(v, 0.78));
-      const chord = Math.max(0.28, footLen * (1 - 0.84 * Math.pow(v, 1.32)) + roach);
+
+      const outhaulFade = 1 - Math.pow(clamp(v / 0.45, 0, 1), 0.75);
+      const baseChord = getFullMainChord(rig.rigType, vFull);
+      const chord = Math.max(0.28, baseChord + (useCurrentMast ? outhaulDeltaFoot * outhaulFade : 0));
 
       const yaw = useCurrentMast
         ? m.boomAngleRad + lee * m.twistRad * Math.pow(v, 1.15)
@@ -343,10 +350,10 @@ export class SailPhysicsEngine {
       const nx = lee * dz;
       const nz = -lee * dx;
 
-      // Built-in sailmaker broadseam camber (~9.5% mid, ~7.5% lower) so inflated laminate hits crisp 11-14%!
-      const designedDepth = lerp(0.095, 0.072, Math.pow(1 - v, 2)) * (1 - 0.16 * v * v);
+      // Built-in sailmaker broadseam camber evaluated at vFull (upper reefed sail inherits flatter upper cut!)
+      const designedDepth = lerp(0.095, 0.072, Math.pow(1 - vFull, 2)) * (1 - 0.16 * vFull * vFull);
       const camber = evalAirfoil(u, 0.41) * designedDepth * chord;
-      const luffRoundExtra = !useCurrentMast ? 0.055 * Math.sin(Math.PI * v) * Math.pow(1 - u, 1.5) : 0;
+      const luffRoundExtra = !useCurrentMast ? 0.055 * Math.sin(Math.PI * vFull) * Math.pow(1 - u, 1.5) : 0;
 
       return [
         luff[0] + dx * (u * chord) + nx * camber,
@@ -358,6 +365,25 @@ export class SailPhysicsEngine {
     let needWarmup = false;
     if (cutKey !== this.lastMainCutKey) {
       this.lastMainCutKey = cutKey;
+      // Map the 4 full-sail batten positions [0.22, 0.44, 0.66, 0.84] onto the chopped active sail,
+      // dropping any lower battens bundled onto the boom!
+      const fullBattens = [
+        { vFull: 0.22, startU: 0.42 },
+        { vFull: 0.44, startU: 0.36 },
+        { vFull: 0.66, startU: 0.0 },
+        { vFull: 0.84, startU: 0.0 },
+      ];
+      const activeRows: number[] = [];
+      const activeStarts: number[] = [];
+      for (const b of fullBattens) {
+        if (b.vFull > reefCutV + 0.04) {
+          const vAct = (b.vFull - reefCutV) / Math.max(0.1, 1 - reefCutV);
+          const row = clamp(Math.round(vAct * MAIN_SIM_V), 1, MAIN_SIM_V - 1);
+          activeRows.push(row);
+          activeStarts.push(b.startU);
+        }
+      }
+      this.mainSim.setBattens(activeRows, activeStarts);
       this.mainSim.buildFromCut((u, v) => evalCutShape(u, v, false), true);
       this.mainSim.teleportToCut((u, v) => evalCutShape(u, v, true));
       needWarmup = true;
@@ -411,9 +437,9 @@ export class SailPhysicsEngine {
     }
 
     // Pin rigid aluminum racing headboard plate along the entire top row (iv = MAIN_SIM_V)
-    const refFoot = BOAT_DIMS.boomLength * 0.94 * m.footScale;
+    // Headboard stays its EXACT physical width across Full, Reef 1, Reef 2, and Reef 3!
     const headPt = getMastPoint(rig, activeMaxT);
-    const headChord = Math.max(0.28, refFoot * 0.16);
+    const headChord = getFullMainChord(rig.rigType, 1.0);
     const headYaw = m.boomAngleRad + lee * m.twistRad;
     const headDx = Math.sin(headYaw);
     const headDz = Math.cos(headYaw);
@@ -438,13 +464,14 @@ export class SailPhysicsEngine {
     });
 
     // Smooth, continuous battened laminate structural twist envelope across EVERY leech row!
-    // Outhaul affects ONLY the lower third (blending baseFootHoriz -> fixed cut refFoot above v=0.4)
-    // so tightening outhaul flattens the lower third sharply while leaving the upper mainsail untouched!
+    // Uses exact chopped full-sail chord at vFull = lerp(reefCutV, 1, vFrac), with outhaul
+    // affecting ONLY the lower 45% of the active sail above the boom!
     const tethers: RopeTether[] = [];
     const maxLeechSpan = Math.hypot(clewPos.x - headPt[0], clewPos.y - headPt[1], clewPos.z - headPt[2]);
     const baseLeechWeight = lerp(0.08, 0.28, clamp(leechDownStrength, 0, 1));
     for (let iv = 1; iv < MAIN_SIM_V; iv++) {
       const vFrac = iv / MAIN_SIM_V;
+      const vFull = lerp(reefCutV, 1.0, vFrac);
       const idx = this.mainSim.nodeIndex(MAIN_SIM_U, iv);
       // Continuous vertical leech tension tether to boom clew
       tethers.push({
@@ -458,11 +485,8 @@ export class SailPhysicsEngine {
 
       const mastT = lerp(BOAT_DIMS.gooseneckT, activeMaxT, vFrac);
       const luff = getMastPoint(rig, mastT);
-      const roach = 0.56 * m.roachScale * Math.sin(Math.PI * Math.pow(vFrac, 0.78));
-      // Outhaul chord shift decays smoothly into the lower ~40% of the sail!
-      const outhaulDecay = Math.pow(clamp(vFrac / 0.45, 0, 1), 0.75);
-      const rowFootBase = lerp(baseFootHoriz, refFoot, outhaulDecay);
-      const chord = Math.max(0.28, rowFootBase * (1 - 0.84 * Math.pow(vFrac, 1.32)) + roach);
+      const outhaulFade = 1 - Math.pow(clamp(vFrac / 0.45, 0, 1), 0.75);
+      const chord = Math.max(0.28, getFullMainChord(rig.rigType, vFull) + outhaulDeltaFoot * outhaulFade);
       const targetYaw = m.boomAngleRad + lee * m.twistRad * Math.pow(vFrac, 1.15);
       // Leech line hook curls the trailing edge to windward smoothly when over-pulled (>0.60)!
       const hookOffset = -lee * m.leechHook * 1.65 * chord * Math.sin(Math.PI * vFrac);
@@ -1173,9 +1197,12 @@ export class SailPhysicsEngine {
     };
 
     if (phys.main.active) {
-      t.mainLeechTelltales = [0.25, 0.48, 0.70, 0.88].map((v) =>
-        mapFlowToRibbon(this.mainSim.sampleFlowState(0.96, v))
-      );
+      const vCut = phys.main.reefCutV;
+      t.mainLeechTelltales = [0.25, 0.48, 0.70, 0.88].map((vFull) => {
+        if (vFull <= vCut + 0.03) return 1; // Bundled onto boom
+        const vAct = clamp((vFull - vCut) / Math.max(0.1, 1 - vCut), 0.04, 0.96);
+        return mapFlowToRibbon(this.mainSim.sampleFlowState(0.96, vAct));
+      });
     }
 
     if (phys.genoa.active && phys.genoa.furlAmount < 0.92) {

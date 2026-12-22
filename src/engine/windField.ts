@@ -1,4 +1,5 @@
-import { BOAT_DIMS, clamp, degToRad } from '../physics';
+import { BOAT_DIMS, clamp, degToRad, getFullMainChord, lerp } from '../physics';
+import { RigType } from '../types';
 
 /**
  * 3D local wind field in boat-local coordinates (m/s).
@@ -17,7 +18,9 @@ export interface WindFieldContext {
   boatSpeedMs: number;
   timeSec: number;
   // Mainsail wake & slot geometry (for blanketing downstream sails & reaching slot interaction)
+  rigType: RigType;
   mainActive: boolean;
+  mainReefCutV: number;
   mainBoomAngleRad: number;
   mainTwistRad: number;
   mainTopY: number;
@@ -61,7 +64,9 @@ export function buildWindFieldContext(params: {
   signedTwaDeg: number;
   boatSpeedKnots: number;
   timeSec: number;
+  rigType?: RigType;
   mainActive: boolean;
+  mainReefCutV?: number;
   mainBoomAngleRad: number;
   mainTwistRad: number;
   mainTopY: number;
@@ -91,7 +96,9 @@ export function buildWindFieldContext(params: {
     leewardSign: tackSign === 1 ? -1 : 1,
     boatSpeedMs: Math.max(0.1, params.boatSpeedKnots * KNOTS_TO_MS),
     timeSec: params.timeSec,
+    rigType: params.rigType ?? 'fractional',
     mainActive: params.mainActive,
+    mainReefCutV: params.mainReefCutV ?? 0,
     mainBoomAngleRad: params.mainBoomAngleRad,
     mainTwistRad: params.mainTwistRad,
     mainTopY: params.mainTopY,
@@ -161,8 +168,8 @@ export function sampleLocalWind(
 
     // Exact mainsail horizontal chord segment P0 (mast) -> P1 (twisted leech) at height y
     const vM = clamp((y - 2.1) / Math.max(1.5, ctx.mainTopY - 2.1), 0, 1);
-    const roach = 0.52 * Math.sin(Math.PI * Math.pow(vM, 0.78));
-    const chordY = Math.max(0.45, ctx.mainChordLen * (1 - 0.80 * Math.pow(vM, 1.32)) + roach);
+    const vFullM = lerp(ctx.mainReefCutV, 1.0, vM);
+    const chordY = getFullMainChord(ctx.rigType, vFullM);
     const yawY = ctx.mainBoomAngleRad + ctx.leewardSign * ctx.mainTwistRad * Math.pow(vM, 1.15);
 
     const p0x = 0;

@@ -5,6 +5,7 @@ import {
   GenoaAeroState,
   KiteCutSpec,
   MainAeroState,
+  MainReefLevel,
   PhysicsOutput,
   RigState,
   RigType,
@@ -80,8 +81,32 @@ export function radToDeg(rad: number): number {
   return (rad * 180) / Math.PI;
 }
 
+/**
+ * Fraction of the full unreefed mainsail luff chopped off the bottom & bundled onto the boom.
+ * Real slab reefing removes the lower panels rather than scaling the sail down!
+ */
+export function getMainReefCutV(reefLevel: MainReefLevel): number {
+  if (reefLevel === 1) return 0.18;
+  if (reefLevel === 2) return 0.36;
+  if (reefLevel === 3) return 0.54;
+  return 0.0;
+}
+
+/**
+ * Exact horizontal chord (meters) of the FULL unreefed mainsail at full-luff fraction vFull in [0, 1].
+ * Reefing slices this exact curve at vFull in [reefCutV, 1.0], keeping the headboard, upper roach,
+ * upper battens, and upper draft stripes at their true unscaled physical dimensions!
+ */
+export function getFullMainChord(rigType: RigType, vFull: number): number {
+  const v = clamp(vFull, 0, 1);
+  const fullFoot = BOAT_DIMS.boomLength * 0.96;
+  const rigRoachScale = rigType === 'fractional' ? 1.25 : 0.82;
+  const roach = 0.52 * rigRoachScale * Math.sin(Math.PI * Math.pow(v, 0.85));
+  return Math.max(0.28, fullFoot * (1 - 0.84 * v) + roach);
+}
+
 export function getMainClewT(outhaul: number, footScale = 1): number {
-  return (0.98 - (1 - clamp(outhaul, 0, 1)) * 0.085) * clamp(footScale, 0.55, 1);
+  return (0.98 - (1 - clamp(outhaul, 0, 1)) * 0.085) * clamp(footScale, 0.48, 1);
 }
 
 /**
@@ -993,9 +1018,14 @@ function solveMainsail(
 ): MainAeroState {
   const m = state.main;
   const reefLevel = state.mainReef;
-  const hoistScale = reefLevel === 0 ? 1.0 : reefLevel === 1 ? 0.78 : 0.58;
-  const footScale = reefLevel === 0 ? 1.0 : reefLevel === 1 ? 0.87 : 0.73;
-  const roachScale = (rig.rigType === 'fractional' ? 1.25 : 0.82) * (reefLevel === 0 ? 1.0 : reefLevel === 1 ? 0.86 : 0.72);
+  const reefCutV = getMainReefCutV(reefLevel);
+  // Real slab reefing CHOPS the bottom `reefCutV` off the full mainsail rather than scaling it:
+  // hoist drops by `reefCutV` and the new foot equals the exact chord of the full sail at `vFull = reefCutV`!
+  const hoistScale = 1 - reefCutV;
+  const fullFootChord = getFullMainChord(rig.rigType, 0);
+  const reefFootChord = getFullMainChord(rig.rigType, reefCutV);
+  const footScale = clamp(reefFootChord / fullFootChord, 0.48, 1.0);
+  const roachScale = rig.rigType === 'fractional' ? 1.25 : 0.82;
   const travelerX = tackSign * m.traveler * BOAT_DIMS.travelerHalfSpan;
 
   const maxBoomDeg = getMaxBoomAngleDeg(rig);
@@ -1108,6 +1138,7 @@ function solveMainsail(
   return {
     active,
     reefLevel,
+    reefCutV,
     hoistScale,
     footScale,
     roachScale,

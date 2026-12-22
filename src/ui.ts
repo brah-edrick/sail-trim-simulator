@@ -502,15 +502,16 @@ export function initUI(
     );
 
     if (caps.hasMain) {
-      // Reefing selector (Full / Reef 1 / Reef 2)
+      // Reefing selector (Full / Reef 1 / Reef 2 / Reef 3 — true bottom-chop slab reefing!)
       const reefRow = document.createElement('div');
       reefRow.className = 'sub-selector-row';
       reefRow.innerHTML = `
         <span class="sub-selector-label">Reefing</span>
         <div class="sub-seg-group">
           <button class="sub-seg-btn ${state.mainReef === 0 ? 'active' : ''}" data-reef="0">Full</button>
-          <button class="sub-seg-btn ${state.mainReef === 1 ? 'active' : ''}" data-reef="1">Reef 1</button>
-          <button class="sub-seg-btn ${state.mainReef === 2 ? 'active' : ''}" data-reef="2">Reef 2</button>
+          <button class="sub-seg-btn ${state.mainReef === 1 ? 'active' : ''}" data-reef="1">R1</button>
+          <button class="sub-seg-btn ${state.mainReef === 2 ? 'active' : ''}" data-reef="2">R2</button>
+          <button class="sub-seg-btn ${state.mainReef === 3 ? 'active' : ''}" data-reef="3">R3</button>
         </div>
       `;
       reefRow.querySelectorAll<HTMLButtonElement>('[data-reef]').forEach((b) => {
