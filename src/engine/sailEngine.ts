@@ -102,9 +102,9 @@ export class SailPhysicsEngine {
       bendCompliance: 0.00055,
       enableLra: true,
       lraCompliance: 0.0,
-      battenRows: [5, 10, 15, 19],
+      battenRows: [5, 10, 14, 18],
       battenStartU: [0.42, 0.36, 0.0, 0.0],
-      battenCompliance: 0.00004,
+      battenCompliance: 0.00008,
       leechEdgeCompliance: 0.000015,
     });
 
@@ -340,6 +340,23 @@ export class SailPhysicsEngine {
       });
     }
 
+    // Pin rigid aluminum racing headboard plate along the entire top row (iv = MAIN_SIM_V)
+    const headPt = getMastPoint(rig, activeMaxT);
+    const headChord = Math.max(0.28, baseFootHoriz * 0.16);
+    const headYaw = m.boomAngleRad + lee * m.twistRad;
+    const headDx = Math.sin(headYaw);
+    const headDz = Math.cos(headYaw);
+    for (let iu = 1; iu <= MAIN_SIM_U; iu++) {
+      const u = iu / MAIN_SIM_U;
+      pins.push({
+        nodeIndex: this.mainSim.nodeIndex(iu, MAIN_SIM_V),
+        x: headPt[0] + headDx * (u * headChord),
+        y: headPt[1],
+        z: headPt[2] + 0.06 + headDz * (u * headChord),
+        weight: 1.0,
+      });
+    }
+
     // Pin clew directly to the outhaul car on top of the boom!
     pins.push({
       nodeIndex: this.mainSim.nodeIndex(MAIN_SIM_U, 0),
@@ -349,44 +366,42 @@ export class SailPhysicsEngine {
       weight: 1.0,
     });
 
-    // Stiff battened laminate structural twist envelope:
-    // On a real battened mainsail, rigid fiberglass battens + high-modulus laminate resist sideways "door-hinging"
-    // of the roach around the head-to-clew axis. Soft structural leech guides (strong when sheet/vang tight,
-    // soft when eased) keep the stiff mainsail foil crisp while still allowing full XPBD camber, backstay
-    // flattening, leech hook, luff wrinkles, and genuine luffing when detrimmed!
+    // Smooth, continuous battened laminate structural twist envelope across EVERY leech row!
+    // Replacing discrete 3-point pins with a continuous spline guide eliminates sawtooth leech notches
+    // while preserving full XPBD camber, backstay flattening, leech hook, luff wrinkles, and luffing!
     const tethers: RopeTether[] = [];
-    const headPt = getMastPoint(rig, activeMaxT);
     const maxLeechSpan = Math.hypot(clewPos.x - headPt[0], clewPos.y - headPt[1], clewPos.z - headPt[2]);
-    for (const vFrac of [0.35, 0.60, 0.82]) {
-      const iv = Math.round(MAIN_SIM_V * vFrac);
+    const baseLeechWeight = lerp(0.08, 0.28, clamp(leechDownStrength, 0, 1));
+    for (let iv = 1; iv < MAIN_SIM_V; iv++) {
+      const vFrac = iv / MAIN_SIM_V;
       const idx = this.mainSim.nodeIndex(MAIN_SIM_U, iv);
-      // Vertical leech tension tether to boom clew
+      // Continuous vertical leech tension tether to boom clew
       tethers.push({
         nodeIndex: idx,
         ax: clewPos.x,
         ay: clewPos.y + boomTopOffset,
         az: clewPos.z,
-        maxLength: maxLeechSpan * (vFrac + lerp(0.055, 0.008, clamp(leechDownStrength, 0, 1))),
-        compliance: 0.00018,
+        maxLength: maxLeechSpan * (vFrac + lerp(0.055, 0.012, clamp(leechDownStrength, 0, 1))),
+        compliance: 0.00022,
       });
 
-      // Soft structural batten-plane leech support (prevents roach hinging 45° sideways while preserving real physics!)
       const mastT = lerp(BOAT_DIMS.gooseneckT, activeMaxT, vFrac);
       const luff = getMastPoint(rig, mastT);
       const roach = 0.56 * m.roachScale * Math.sin(Math.PI * Math.pow(vFrac, 0.78));
       const chord = Math.max(0.28, baseFootHoriz * (1 - 0.84 * Math.pow(vFrac, 1.32)) + roach);
       const targetYaw = m.boomAngleRad + lee * m.twistRad * Math.pow(vFrac, 1.15);
-      // Leech line hook offsets the trailing edge to windward!
+      // Leech line hook offsets the trailing edge to windward smoothly!
       const hookOffset = -lee * m.leechHook * chord * Math.sin(Math.PI * vFrac);
       const gx = luff[0] + Math.sin(targetYaw) * chord + hookOffset;
       const gy = luff[1] + boomTopOffset * (1 - vFrac) + boomRise * (1 - vFrac);
       const gz = luff[2] + Math.cos(targetYaw) * chord;
+      const env = Math.pow(Math.sin(Math.PI * vFrac), 0.55);
       pins.push({
         nodeIndex: idx,
         x: gx,
         y: gy,
         z: gz,
-        weight: lerp(0.14, 0.42, clamp(leechDownStrength, 0, 1)),
+        weight: baseLeechWeight * env,
       });
     }
 
@@ -479,7 +494,7 @@ export class SailPhysicsEngine {
     this.genoaSim.leechTapeScale = lerp(1.032, 0.968, state.genoa.jibCar);
     this.genoaSim.footTapeScale = lerp(0.975, 1.038, state.genoa.jibCar);
 
-    // Pin luff (u = 0) along the ACTUAL sagging forestay!
+    // Pin luff (u = 0) along the ACTUAL sagging forestay, plus gather head row (iv = GENOA_SIM_V) cleanly to the head shackle!
     const pins: PinConstraint[] = [];
     for (let iv = 0; iv <= GENOA_SIM_V; iv++) {
       const v = iv / GENOA_SIM_V;
@@ -491,6 +506,16 @@ export class SailPhysicsEngine {
         x: fp[0],
         y: fp[1],
         z: fp[2],
+        weight: 1.0,
+      });
+    }
+    const genoaHeadPt = getForestayPoint(rig, maxStayT, phys.leewardSign);
+    for (let iu = 1; iu <= GENOA_SIM_U; iu++) {
+      pins.push({
+        nodeIndex: this.genoaSim.nodeIndex(iu, GENOA_SIM_V),
+        x: genoaHeadPt[0],
+        y: genoaHeadPt[1],
+        z: genoaHeadPt[2] + (iu / GENOA_SIM_U) * 0.06,
         weight: 1.0,
       });
     }
@@ -527,10 +552,11 @@ export class SailPhysicsEngine {
         compliance: 0.00012,
       });
 
-      // Soft laminate leech stability guide (keeps medium-stiff genoa crisp without over-twisting or ballooning!)
+      // Smooth continuous laminate leech stability guide across all rows (no discrete tent-peg kinks!)
       const gHead = getForestayPoint(rig, maxStayT, phys.leewardSign);
-      for (const vFrac of [0.45, 0.75]) {
-        const iv = Math.round(GENOA_SIM_V * vFrac);
+      const baseGenoaWeight = lerp(0.05, 0.16, state.genoa.jibSheet);
+      for (let iv = 1; iv < GENOA_SIM_V; iv++) {
+        const vFrac = iv / GENOA_SIM_V;
         const luffPt = getForestayPoint(rig, vFrac * maxStayT, phys.leewardSign);
         const baseX = lerp(g.clewLocal[0], gHead[0], Math.pow(vFrac, 0.96));
         const baseY = lerp(g.clewLocal[1], gHead[1], Math.pow(vFrac, 0.96));
@@ -539,12 +565,13 @@ export class SailPhysicsEngine {
         const chZ = baseZ - luffPt[2];
         const tw = side * g.twistRad * Math.pow(vFrac, 1.15);
         const cosT = Math.cos(tw), sinT = Math.sin(tw);
+        const env = Math.pow(Math.sin(Math.PI * vFrac), 0.6);
         pins.push({
           nodeIndex: this.genoaSim.nodeIndex(GENOA_SIM_U, iv),
           x: luffPt[0] + (chX * cosT + chZ * sinT),
           y: baseY,
           z: luffPt[2] + (-chX * sinT + chZ * cosT),
-          weight: lerp(0.08, 0.24, state.genoa.jibSheet),
+          weight: baseGenoaWeight * env,
         });
       }
 

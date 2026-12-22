@@ -74,7 +74,7 @@ interface DistConstraint {
   /** True = membrane tension-only (buckles freely under compression -> REAL wrinkles & curl!) */
   tensionOnly: boolean;
   /** Category for dynamic control-line rest-length scaling */
-  tag: 0 | 1 | 2 | 3 | 4; // 0=interior, 1=leechTape, 2=luffTape, 3=footTape, 4=batten
+  tag: 0 | 1 | 2 | 3 | 4 | 5; // 0=interior warp/shear/bend, 1=leechTape, 2=luffTape, 3=footTape, 4=batten, 5=chordWeft/LRA
 }
 
 const AIR_DENSITY = 1.225; // kg/m^3
@@ -294,7 +294,7 @@ export class SailClothSim {
             compliance: isBatten ? (cfg.battenCompliance ?? 0.00015) : cfg.weftCompliance,
             // Battens resist compression too; cloth weft is tension-only (buckles under compression!)
             tensionOnly: !isBatten,
-            tag: isBatten ? 4 : isFoot ? 3 : 0,
+            tag: isBatten ? 4 : isFoot ? 3 : 5,
           });
         }
 
@@ -394,7 +394,7 @@ export class SailClothSim {
             baseRest: r,
             compliance: cfg.lraCompliance,
             tensionOnly: true,
-            tag: iv === 0 ? 3 : 0,
+            tag: iv === 0 ? 3 : 5,
           });
         }
 
@@ -529,11 +529,14 @@ export class SailClothSim {
       if (con.tag === 1) con.rest = con.baseRest * this.leechTapeScale;
       else if (con.tag === 2) con.rest = con.baseRest * this.luffTapeScale;
       else if (con.tag === 3) con.rest = con.baseRest * this.footTapeScale;
-      else if (con.tag === 0 && this.midChordFlatten > 0.001) {
+      else if ((con.tag === 5 || con.tag === 4) && this.midChordFlatten > 0.001) {
+        // Mast bend flattens ONLY horizontal chordwise weft/LRA/battens uniformly across rows (no vertical warp distortion!)
         const iv = (con.i / this.cols) | 0;
         const vFrac = iv / this.segV;
         const bendEnv = Math.sin(Math.PI * vFrac);
         con.rest = con.baseRest * (1 - this.midChordFlatten * bendEnv);
+      } else {
+        con.rest = con.baseRest;
       }
     }
 
@@ -694,6 +697,14 @@ export class SailClothSim {
       }
     }
 
+    // 3f. Curvature-preserving thin-shell laminate fairing (Taubin lambda/mu) for stiff Main & Genoa!
+    // Eliminates discrete triangle-grid diagonal creases while preserving exact macro camber depth,
+    // draft position, twist, and roach — and automatically fades out where cloth is actively luffing
+    // or where halyard/cunningham is slack so genuine luff wrinkles & flogging stay crisp!
+    if (this.kind !== 'spinnaker') {
+      this.fairLaminateSurface(pinMap);
+    }
+
     // 4. Update cached corner positions
     const iTack = this.nodeIndex(0, 0) * 3;
     const iClew = this.nodeIndex(this.segU, 0) * 3;
@@ -701,6 +712,83 @@ export class SailClothSim {
     this.totals.tackPos = [this.pos[iTack], this.pos[iTack + 1], this.pos[iTack + 2]];
     this.totals.clewPos = [this.pos[iClew], this.pos[iClew + 1], this.pos[iClew + 2]];
     this.totals.headPos = [this.pos[iHead], this.pos[iHead + 1], this.pos[iHead + 2]];
+  }
+
+  /**
+   * Curvature- & volume-preserving Taubin (lambda / mu) thin-shell surface fairing for stiff laminate sails.
+   * Removes high-frequency XPBD mesh wrinkles without flattening real aerodynamic camber depth!
+   */
+  private fairLaminateSurface(pinMap: Map<number, PinConstraint>): void {
+    const tmp = new Float32Array(this.pos.length);
+    const slackLuffAmt = clamp((this.luffTapeScale - 1.008) / 0.03, 0, 1);
+
+    const taubinPass = (factor: number) => {
+      tmp.set(this.pos);
+      for (let iv = 0; iv < this.rows; iv++) {
+        const v = iv / this.segV;
+        for (let iu = 0; iu < this.cols; iu++) {
+          const idx = iv * this.cols + iu;
+          const pin = pinMap.get(idx);
+          if (pin && (pin.weight === undefined || pin.weight >= 0.99)) continue;
+
+          // Fade fairing down where cloth is genuinely luffing or has slack-halyard luff wrinkles
+          const u = iu / this.segU;
+          const flow = this.vertexFlowState[idx];
+          const luffKeep = flow < -0.2 ? clamp((-0.2 - flow) / 0.7, 0, 0.85) : 0;
+          const wrinkleKeep = slackLuffAmt * Math.pow(clamp(1 - u / 0.35, 0, 1), 1.4) * 0.85;
+          const smoothMask = clamp(1 - Math.max(luffKeep, wrinkleKeep), 0.12, 1.0);
+          const f = factor * smoothMask;
+
+          const i3 = idx * 3;
+          let ax = 0, ay = 0, az = 0, wSum = 0;
+
+          if (iu > 0 && iu < this.segU && iv > 0 && iv < this.segV) {
+            // Interior laminate shell node: 4-connected smooth biharmonic neighborhood
+            const nL = (idx - 1) * 3;
+            const nR = (idx + 1) * 3;
+            const nD = (idx - this.cols) * 3;
+            const nU = (idx + this.cols) * 3;
+            ax = (tmp[nL] + tmp[nR] + tmp[nD] + tmp[nU]) * 0.25;
+            ay = (tmp[nL + 1] + tmp[nR + 1] + tmp[nD + 1] + tmp[nU + 1]) * 0.25;
+            az = (tmp[nL + 2] + tmp[nR + 2] + tmp[nD + 2] + tmp[nU + 2]) * 0.25;
+            wSum = 1;
+          } else if (iu === this.segU && iv > 0 && iv < this.segV) {
+            // Free leech curve: fair strictly along the 1D vertical leech spline (preserves roach & hook!)
+            const nD = (idx - this.cols) * 3;
+            const nU = (idx + this.cols) * 3;
+            ax = (tmp[nD] + tmp[nU]) * 0.5;
+            ay = (tmp[nD + 1] + tmp[nU + 1]) * 0.5;
+            az = (tmp[nD + 2] + tmp[nU + 2]) * 0.5;
+            wSum = 1;
+          } else if (iv === 0 && iu > 0 && iu < this.segU) {
+            // Loose-footed shelf curve: fair along 1D foot spline
+            const nL = (idx - 1) * 3;
+            const nR = (idx + 1) * 3;
+            ax = (tmp[nL] + tmp[nR]) * 0.5;
+            ay = (tmp[nL + 1] + tmp[nR + 1]) * 0.5;
+            az = (tmp[nL + 2] + tmp[nR + 2]) * 0.5;
+            wSum = 1;
+          }
+
+          if (wSum > 0) {
+            this.pos[i3] = tmp[i3] + (ax - tmp[i3]) * f;
+            this.pos[i3 + 1] = tmp[i3 + 1] + (ay - tmp[i3 + 1]) * f;
+            this.pos[i3 + 2] = tmp[i3 + 2] + (az - tmp[i3 + 2]) * f;
+          }
+
+          // Re-enforce rig/shroud/boom collision immediately if active
+          if (this.resolveCollision) {
+            this.resolveCollision(this.pos, i3, iu, iv, u, v);
+          }
+        }
+      }
+    };
+
+    // 4 curvature-preserving Taubin pairs (|mu| slightly < lambda guarantees monotonic high-freq crease decay!)
+    for (let iter = 0; iter < 4; iter++) {
+      taubinPass(0.50);
+      taubinPass(-0.475);
+    }
   }
 
   /**
