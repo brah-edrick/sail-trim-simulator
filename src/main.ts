@@ -9,10 +9,24 @@ import { createEnvironment } from './scene/environment';
 import { createSailsScene } from './scene/sails';
 import { createTelltalesAndFlow } from './scene/telltales';
 import { CameraPreset, getSailCapabilities } from './types';
+import { loadSavedSettings, saveSettings } from './storage';
 import { initUI } from './ui';
 
 const container = document.getElementById('viewport')!;
 const state = createInitialState();
+let activeCameraPreset: CameraPreset = loadSavedSettings(state);
+
+let saveTimer: number | null = null;
+function scheduleSaveSettings() {
+  if (saveTimer !== null) window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(() => {
+    saveTimer = null;
+    saveSettings(state, activeCameraPreset);
+  }, 120);
+}
+window.addEventListener('beforeunload', () => {
+  saveSettings(state, activeCameraPreset);
+});
 
 // --- Three.js Renderer, Scene, Camera ---
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -115,7 +129,7 @@ controls.addEventListener('start', () => {
   camTransition.active = false;
 });
 
-setCameraPreset('quarter', true);
+setCameraPreset(activeCameraPreset, true);
 
 // --- Tack & Gybe Maneuver Engine ---
 function startManeuver(type: 'tack' | 'gybe') {
@@ -183,15 +197,24 @@ function stepManeuver(dt: number) {
     state.signedTwaDeg = m.targetTwaDeg;
     state.boatHeadingRad = wrapAngleRad(m.targetHeadingRad);
     state.worldWindFromRad = degToRad(state.signedTwaDeg) - state.boatHeadingRad;
+    scheduleSaveSettings();
   }
 }
 
 // --- Initialize UI ---
-const ui = initUI(state, {
-  onSelectCamera: (preset) => setCameraPreset(preset, false),
-  onStartManeuver: (type) => startManeuver(type),
-  onStateChanged: () => {},
-});
+const ui = initUI(
+  state,
+  {
+    onSelectCamera: (preset) => {
+      activeCameraPreset = preset;
+      setCameraPreset(preset, false);
+      scheduleSaveSettings();
+    },
+    onStartManeuver: (type) => startManeuver(type),
+    onStateChanged: () => scheduleSaveSettings(),
+  },
+  activeCameraPreset
+);
 
 // Resize handling
 window.addEventListener('resize', () => {

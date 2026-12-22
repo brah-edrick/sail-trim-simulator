@@ -31,7 +31,11 @@ export interface UIController {
   syncSlidersFromState: () => void;
 }
 
-export function initUI(state: AppState, actions: UIActions): UIController {
+export function initUI(
+  state: AppState,
+  actions: UIActions,
+  initialCameraPreset: CameraPreset = 'quarter'
+): UIController {
   // DOM refs
   const tackBadge = document.getElementById('tack-badge')!;
   const valTwa = document.getElementById('val-twa')!;
@@ -276,8 +280,9 @@ export function initUI(state: AppState, actions: UIActions): UIController {
     actions.onStateChanged();
   });
 
-  // Camera buttons
+  // Camera buttons (sync initial restored preset!)
   for (const btn of camBtns) {
+    btn.classList.toggle('active', btn.dataset.cam === initialCameraPreset);
     btn.addEventListener('click', () => {
       camBtns.forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
@@ -285,10 +290,11 @@ export function initUI(state: AppState, actions: UIActions): UIController {
     });
   }
 
-  // Visual toggles
+  // Visual toggles (sync initial restored toggles, e.g. Dark Mode, Flow Map, Airflow!)
   for (const btn of toggleBtns) {
+    const key = btn.dataset.toggle as keyof VisualToggles;
+    btn.classList.toggle('active', Boolean(state.toggles[key]));
     btn.addEventListener('click', () => {
-      const key = btn.dataset.toggle as keyof VisualToggles;
       state.toggles[key] = !state.toggles[key];
       btn.classList.toggle('active', state.toggles[key]);
       actions.onStateChanged();
