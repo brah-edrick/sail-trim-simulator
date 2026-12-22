@@ -125,21 +125,22 @@ export class SailPhysicsEngine {
       leechEdgeCompliance: 0.000025,
     });
 
-    // 3. Spinnaker: Ultralight 0.65oz ripstop nylon — very light, supple, flowing & billowing!
+    // 3. Spinnaker: Ultralight 0.65oz ripstop nylon (~0.028 kg/m² real fabric weight!)
+    // Very light, supple, flowing & naturally inflated into a proud 3D canopy even in 6 kt apparent wind!
     this.spinSim = new SailClothSim({
       kind: 'spinnaker',
       segU: SPIN_SIM_U,
       segV: SPIN_SIM_V,
-      arealDensityKgM2: 0.068,
-      velDamp: 0.990,
-      aeroLoadScale: 1.0,
-      warpCompliance: 0.00030,
-      weftCompliance: 0.00030,
-      shearCompliance: 0.0038,
-      bendCompliance: 0.075,
+      arealDensityKgM2: 0.026,
+      velDamp: 0.976,
+      aeroLoadScale: 1.75,
+      warpCompliance: 0.00014,
+      weftCompliance: 0.00014,
+      shearCompliance: 0.0018,
+      bendCompliance: 0.036,
       enableLra: false,
-      lraCompliance: 0.0004,
-      leechEdgeCompliance: 0.00028,
+      lraCompliance: 0.00025,
+      leechEdgeCompliance: 0.00014,
     });
 
     this.telemetry = {

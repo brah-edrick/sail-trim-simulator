@@ -256,10 +256,10 @@ export function clampSpinVertexOutOfForetriangle(
   const minClearance = 0.28 * headFade;
   const dx = x - fx;
 
-  // Wide, smooth parabolic foretriangle keep-out:
-  // At dx = 0 (centerline forestay), z MUST be strictly forward of (fz - minClearance).
-  // Opens smoothly across the beam so the spinnaker wraps in a graceful convex curve with zero nose-pinch.
-  const zLimit = fz - minClearance + 0.30 * dx * dx;
+  // Foretriangle keep-out: the foretriangle is the centerline plane between forestay & mast.
+  // At dx = 0 (forestay), z MUST stay strictly forward of (fz - minClearance).
+  // Outside the bow beam (|dx| >= 1.5m), opens freely aft so reaching Asym & Sym clews & leeches are never pinched forward!
+  const zLimit = fz - minClearance + 2.4 * dx * dx;
   const outZ = z > zLimit ? zLimit : z;
 
   // Also keep spinnaker foot clear above the foredeck/bowsprit
@@ -378,12 +378,12 @@ export function computeIdealTrim(
   const outhauler = useOuthauler ? clamp(0.45 + reaching * 0.40, 0.2, 0.9) : 0;
 
   // Spinnaker ideal
-  const spinNorm = clamp((absTwaDeg - 80) / 95, 0, 1);
+  const spinNorm = clamp((absTwaDeg - 92) / 84, 0, 1);
   const spinGuy =
     foresail === 'sym' || foresail === 'asym_pole'
-      ? clamp(lerp(0.14, 0.92, Math.pow(spinNorm, 0.9)), 0.1, 0.95)
+      ? clamp(lerp(0.04, 0.90, Math.pow(spinNorm, 1.35)), 0.04, 0.92)
       : 0.5;
-  const spinSheet = clamp(lerp(0.74, 0.34, spinNorm), 0.24, 0.82);
+  const spinSheet = clamp(lerp(0.84, 0.34, spinNorm), 0.24, 0.88);
   const spinTackLine =
     foresail === 'asym'
       ? clamp(lerp(0.92, bowsprit ? 0.24 : 0.14, Math.pow(spinNorm, 0.85)), 0.12, 0.95)
@@ -1276,17 +1276,17 @@ function solveSpinnaker(
   let rawClewZ: number;
 
   if (isSym) {
-    // Symmetric kite: clew flies on leeward side mirroring pole, moving forward & outboard as sheet eases
-    const clewYawDeg = lerp(78, 20, Math.pow(sheetEase, 0.88));
+    // Symmetric kite: clew trims aft toward cockpit on tight reaches (matching pole-forward geometry!),
+    // and floats wide & forward on deep runs!
+    const clewYawDeg = lerp(112, 26, Math.pow(sheetEase, 0.85));
     const clewYawRad = degToRad(clewYawDeg);
-    const clewHorizR = clamp(sfMeters * 0.54 * (1 - sp.spinTwingSheet * 0.14), 2.7, 4.55);
+    const clewHorizR = clamp(sfMeters * 0.50 * (1 - sp.spinTwingSheet * 0.12), 2.7, 4.35);
     rawClewX = leewardSign * Math.sin(clewYawRad) * clewHorizR;
-    rawClewZ = BOAT_DIMS.mastBaseZ - 0.95 - Math.cos(clewYawRad) * clewHorizR;
-    // Height tracks pole tip height when balanced, rises when eased without twing, drops with sheet twing or collapse
+    rawClewZ = BOAT_DIMS.mastBaseZ - 0.50 - Math.cos(clewYawRad) * clewHorizR;
     rawClewY = clamp(
-      lerp(2.65, 4.30, sheetEase) - sp.spinTwingSheet * 1.10 - collapseAmount * 0.85,
+      lerp(2.45, 4.10, sheetEase) - sp.spinTwingSheet * 1.05 - collapseAmount * 0.85,
       1.75,
-      4.40
+      4.25
     );
   } else {
     // Asymmetric kite (A-sail): cut like a giant genoa!

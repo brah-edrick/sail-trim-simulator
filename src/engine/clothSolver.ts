@@ -246,13 +246,14 @@ export class SailClothSim {
       const m = Math.max(0.08, mass[i]);
       this.invMass[i] = 1.0 / m;
     }
-    // Reinforce clew, tack, head corners
+    // Reinforce clew, tack, head corners (heavier hardware on Main/Genoa, ultralight soft shackles on Spinnaker!)
     const iTack = this.nodeIndex(0, 0);
     const iClew = this.nodeIndex(this.segU, 0);
     const iHead = this.nodeIndex(0, this.segV);
-    this.invMass[iTack] = 1.0 / Math.max(0.45, mass[iTack] * 2.5);
-    this.invMass[iClew] = 1.0 / Math.max(0.45, mass[iClew] * 2.5);
-    this.invMass[iHead] = 1.0 / Math.max(0.45, mass[iHead] * 2.5);
+    const minCornerMass = this.kind === 'spinnaker' ? 0.08 : 0.42;
+    this.invMass[iTack] = 1.0 / Math.max(minCornerMass, mass[iTack] * 2.0);
+    this.invMass[iClew] = 1.0 / Math.max(minCornerMass, mass[iClew] * 2.0);
+    this.invMass[iHead] = 1.0 / Math.max(minCornerMass, mass[iHead] * 2.0);
 
     // Build anisotropic membrane constraints from exact restPos distances!
     const dist = (i: number, j: number): number => {
@@ -821,10 +822,13 @@ export class SailClothSim {
       const relSpd = Math.sqrt(relSpdSq);
       if (relSpd < 0.05) continue;
 
+      // Use TRUE parametric outward surface normal!
+      // For our (u: luff->leech, v: foot->head) grid, `(-activeSide) * (ab x ac)` ALWAYS points strictly
+      // outward everywhere on the canopy — INCLUDING wrapped spinnaker luff & leech shoulders past 90°!
+      // Flipping by dot(n, stripOut) previously crushed curved spinnaker shoulders inward!
       const sOutX = stripOutX[ivRow];
       const sOutZ = stripOutZ[ivRow];
-      const alignDot = nx * sOutX + nz * sOutZ;
-      const triSign = alignDot >= 0 ? 1 : -1;
+      const triSign = -activeSide;
       const lnx = nx * triSign;
       const lny = ny * triSign;
       const lnz = nz * triSign;
@@ -846,17 +850,17 @@ export class SailClothSim {
           ? 0.72 + 0.56 * Math.sin(Math.PI * clamp(uMid, 0.02, 0.98))
           : 0.42 + 1.05 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), 0.58));
 
-      const luffThresholdDeg = this.kind === 'spinnaker' ? 10 : 3.5;
-      const stallThresholdDeg = this.kind === 'spinnaker' ? 54 : 28;
+      const luffThresholdDeg = this.kind === 'spinnaker' ? 15 : 3.5;
+      const stallThresholdDeg = this.kind === 'spinnaker' ? 58 : 28;
 
-      // On a spinnaker, real luff curl initiates when EITHER chord AoA is too low OR the curved luff entry
-      // rotates past the apparent wind (entryAoADeg < -12° at u < 0.30)!
+      // On a spinnaker, real luff curl initiates when EITHER chord AoA drops low (<15°) OR the curved
+      // leading edge rotates deeply past the apparent wind (entryAoADeg < -34° at u < 0.28)!
       const isSpinLuffCurling =
         this.kind === 'spinnaker' &&
-        uMid < 0.32 &&
+        uMid < 0.30 &&
         vMid > 0.15 &&
         vMid < 0.92 &&
-        entryAoADeg < -12 &&
+        entryAoADeg < -34 &&
         windCtx.absTwaDeg < 156;
 
       if (wSample.shadowFactor > 0.52) {
@@ -864,7 +868,7 @@ export class SailClothSim {
         flowState = -2;
       } else if (isSpinLuffCurling) {
         // REAL SPINNAKER LUFF CURL: Negative pressure right at the curved leading edge folds it inward!
-        const curlDeficit = clamp((-12 - entryAoADeg) / 22, 0.18, 1.3);
+        const curlDeficit = clamp((-34 - entryAoADeg) / 24, 0.18, 1.3);
         const edgeMask = Math.pow(clamp(1 - uMid / 0.32, 0, 1), 1.25);
         const ripple = Math.sin(windCtx.timeSec * 10 + vMid * 6) * 0.18;
         cpPressure = -0.82 * curlDeficit * edgeMask + ripple * curlDeficit;
@@ -903,11 +907,14 @@ export class SailClothSim {
       const dampForce = -clothVn * area * AIR_DENSITY * Math.max(2.5, relSpd * dampGain);
       const normalForceMag = q * area * cpPressure * this.config.aeroLoadScale + dampForce;
 
-      // Apply inflation force along local triangle outward normal (gives real 3D curved membrane tension!)
-      // Blended slightly with strip chord normal for crisp airfoil lift stability
-      const dirX = lnx * 0.78 + sOutX * 0.22;
-      const dirY = lny * 0.78;
-      const dirZ = lnz * 0.78 + sOutZ * 0.22;
+      // Apply internal inflation pressure strictly along the TRUE outward normal on spinnakers
+      // (so curved shoulders & upper dome inflate cleanly outward like a real pressurized canopy!),
+      // and blended with strip chord normal on stiff Main/Genoa airfoils!
+      const localWeight = this.kind === 'spinnaker' ? 0.96 : 0.78;
+      const chordWeight = 1 - localWeight;
+      const dirX = lnx * localWeight + sOutX * chordWeight;
+      const dirY = lny * localWeight;
+      const dirZ = lnz * localWeight + sOutZ * chordWeight;
 
       const dragTan = 0.032;
       let fx = dirX * normalForceMag + q * area * dragTan * (rvx / relSpd);
