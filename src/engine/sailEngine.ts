@@ -52,6 +52,8 @@ export interface LiveSailTelemetry {
   aeroEfficiency: number;
   aeroHeelDeg: number;
   aeroRollRad: number;
+  /** 0..1 live simulated spinnaker fill/attachment factor (0 when collapsed, shadowed, or stalled!) */
+  spinFillFactor: number;
 }
 
 export const MAIN_SIM_U = 16;
@@ -167,6 +169,7 @@ export class SailPhysicsEngine {
       aeroEfficiency: 0.9,
       aeroHeelDeg: 14,
       aeroRollRad: 0,
+      spinFillFactor: 0,
     };
   }
 
@@ -1013,27 +1016,53 @@ export class SailPhysicsEngine {
     }
 
     // 3. Aggregate real 3D aerodynamic efficiency & SIGNED heeling moment from all simulated cloth forces!
-    // Divide by each sail's aeroLoadScale so Main (1.05), Genoa (1.05), and Spinnaker (2.15) contribute true physical N*m!
+    // Collapsed, shadowed, heavily luffing, or stalled sails contribute ZERO (or near-zero) heeling force!
     let effSum = 0;
     let wSum = 0;
     let totalHeelMomNm = 0;
     if (phys.main.active) {
-      effSum += this.mainSim.totals.avgEfficiency * 0.52;
+      const mt = this.mainSim.totals;
+      const mainAttach =
+        clamp(1 - mt.luffingFrac * 1.15, 0, 1) *
+        clamp(1 - mt.stallFrac * 0.55, 0.25, 1);
+      effSum += mt.avgEfficiency * 0.52;
       wSum += 0.52;
-      totalHeelMomNm += this.mainSim.totals.heelMomentNm / 1.05;
+      totalHeelMomNm += (mt.heelMomentNm / 1.05) * mainAttach;
     }
     if (phys.genoa.active && phys.genoa.furlScale > 0.08) {
+      const gt = this.genoaSim.totals;
+      const genoaAttach =
+        clamp(1 - gt.luffingFrac * 1.15, 0, 1) *
+        clamp(1 - gt.shadowFrac * 1.05, 0, 1) *
+        clamp(1 - gt.stallFrac * 0.55, 0.25, 1);
       const gw = 0.48 * phys.genoa.furlScale;
-      effSum += this.genoaSim.totals.avgEfficiency * gw;
+      effSum += gt.avgEfficiency * gw;
       wSum += gw;
-      totalHeelMomNm += this.genoaSim.totals.heelMomentNm / 1.05;
+      totalHeelMomNm += (gt.heelMomentNm / 1.05) * genoaAttach;
     }
+
+    let liveSpinFill = 0;
     if (phys.spinnaker.active && phys.spinnaker.snufferSock < 0.92) {
-      const sw = 0.58 * (1 - phys.spinnaker.snufferSock);
-      effSum += this.spinSim.totals.avgEfficiency * sw;
+      const st = this.spinSim.totals;
+      const openFrac = 1 - phys.spinnaker.snufferSock;
+      // Live spinnaker power/fill drops cleanly to ZERO when collapsed (low cavityPressure),
+      // heavily curling/luffing, blanketed in the mainsail wake, or stalled/choked!
+      liveSpinFill = clamp(
+        clamp((st.cavityPressure - 0.12) / 0.55, 0, 1) *
+          clamp(1 - st.luffingFrac * 1.25, 0, 1) *
+          clamp(1 - st.shadowFrac * 1.35, 0, 1) *
+          clamp(1 - st.stallFrac * 1.10, 0, 1) *
+          clamp(1 - Math.max(0, st.cavityChoke - 0.45) * 1.35, 0.15, 1) *
+          openFrac,
+        0,
+        1
+      );
+      const sw = 0.58 * openFrac;
+      effSum += st.avgEfficiency * sw;
       wSum += sw;
-      totalHeelMomNm += this.spinSim.totals.heelMomentNm / 2.15;
+      totalHeelMomNm += (st.heelMomentNm / 2.15) * liveSpinFill;
     }
+    t.spinFillFactor = liveSpinFill;
     t.aeroEfficiency = wSum > 0 ? clamp(effSum / wSum, 0.08, 1.0) : 0;
 
     // Righting moment stiffness for a ~5,800 kg 38-ft keelboat (~74,000 N*m/rad, rising past 24°).

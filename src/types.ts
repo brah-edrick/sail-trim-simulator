@@ -405,6 +405,8 @@ export interface PhysicsOutput {
   awsKnots: number;
   boatSpeedKnots: number;
   heelRad: number;
+  whiteSailHeelRad: number;   // Heel from Mainsail + Genoa only (without spinnaker)
+  spinHeelDeltaRad: number;   // Additional heel contributed by a filled spinnaker (scaled by live cloth fill!)
   pitchRad: number;
   rudderAngleRad: number;
   totalEfficiency: number;

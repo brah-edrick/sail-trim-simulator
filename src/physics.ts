@@ -747,7 +747,7 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   const awaRad = degToRad(clamp(awFinal.absAwaDeg, 0, 180));
   const liftDriveDecay = lerp(1.06, 0.62, clamp((awFinal.absAwaDeg - 35) / 110, 0, 1));
 
-  let totalHeelMoment = 0;
+  let whiteSailHeelMoment = 0;
   if (main.active) {
     // Force acts ~perpendicular to boom: cos(boomAngle) is ~0.99 close-hauled, ~0.72 beam reach, ~0.20 running!
     const mainLat = Math.cos(clamp(Math.abs(main.boomAngleRad), 0, 1.48)) * liftDriveDecay;
@@ -755,9 +755,10 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     const mainAreaCE = (isFractional ? 0.62 : 0.52) * Math.pow(main.hoistScale, 1.65) * main.footScale;
     const mainPower =
       (0.80 + main.camberDepth * 1.9) *
-      (0.28 + 0.72 * (1 - main.luffingAmount * 0.75)) *
+      clamp(1 - main.luffingAmount * 0.92, 0.06, 1.0) *
+      (1 - main.stallAmount * 0.45) *
       (1 - clamp((main.twistRad - 0.25) * 0.45, 0, 0.28));
-    totalHeelMoment += mainLat * mainAreaCE * mainPower;
+    whiteSailHeelMoment += mainLat * mainAreaCE * mainPower;
   }
 
   if (genoa.active && genoaAreaMult > 0.04) {
@@ -767,10 +768,13 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
       : Math.cos(degToRad(clamp(genoa.sheetingAngleDeg, 8, 86))) * liftDriveDecay;
     const genoaAreaCE = (isFractional ? 0.40 : 0.50) * genoaAreaMult;
     const genoaPower =
-      (0.30 + 0.70 * (1 - genoa.luffingAmount * 0.75)) * (1 - genoa.blanketing * 0.65);
-    totalHeelMoment += genoaLat * genoaAreaCE * genoaPower;
+      clamp(1 - genoa.luffingAmount * 0.92, 0.06, 1.0) *
+      (1 - genoa.stallAmount * 0.45) *
+      clamp(1 - genoa.blanketing * 0.85, 0.08, 1.0);
+    whiteSailHeelMoment += genoaLat * genoaAreaCE * genoaPower;
   }
 
+  let spinHeelMoment = 0;
   if (spinnaker.active && spinOpenFrac > 0.04) {
     // Compute the ACTUAL 3D spinnaker force vector perpendicular to its foot chord (tack -> clew)!
     // - Pole forward (tack near bow, clew aft): force points strongly sideways (uz ~ +0.85) -> HEAVY heel!
@@ -789,27 +793,34 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     const poleFactor = spinnaker.type === 'sym' || spinnaker.type === 'asym_pole' ? 0.72 : 0.45;
     const spinLat = lerp(awaLat, chordLat, poleFactor);
     const spinAreaCE = (rig.kiteHoist === 'masthead' ? 0.96 : 0.76) * spinAreaMult;
+    // Collapsed, heavily blanketed, or stalled spinnaker produces ZERO heeling force!
     const spinPower =
-      (0.32 + 0.68 * spinnaker.fullness) *
-      (1 - spinnaker.collapseAmount * 0.65) *
-      (1 - spinnaker.blanketing * 0.55);
-    totalHeelMoment += spinLat * spinAreaCE * spinPower;
+      clamp((spinnaker.fullness - 0.18) / 0.82, 0, 1) *
+      clamp(1 - spinnaker.collapseAmount * 1.15, 0, 1) *
+      clamp(1 - spinnaker.blanketing * 1.15, 0, 1) *
+      clamp(1 - spinnaker.overTrim * 0.75, 0.15, 1);
+    spinHeelMoment = spinLat * spinAreaCE * spinPower;
   }
 
-  // Wind pressure scales with AWS^1.75; keel righting moment rises nonlinearly past ~24°
-  // Preserves sign so heavily over-squared running kites or wing-on-wing can gently roll to windward!
-  const heelSign = totalHeelMoment >= 0 ? 1 : -1;
-  const rawHeelLinear =
-    Math.pow(awFinal.aws / 15.2, 1.75) *
-    15.4 *
-    Math.abs(totalHeelMoment) *
-    inIronsFactor *
-    (0.92 + 0.08 * Math.sin(awaRad));
-  const clampedHeelMag =
-    rawHeelLinear <= 24 ? rawHeelLinear : 24 + 10 * Math.tanh((rawHeelLinear - 24) / 14);
-  const spinRollRad = spinnaker.active ? degToRad(spinnaker.rollOscillation * 3.8) : 0;
+  const momentToHeelRad = (moment: number): number => {
+    const sign = moment >= 0 ? 1 : -1;
+    const rawLinear =
+      Math.pow(awFinal.aws / 15.2, 1.75) *
+      15.4 *
+      Math.abs(moment) *
+      inIronsFactor *
+      (0.92 + 0.08 * Math.sin(awaRad));
+    const clampedMag =
+      rawLinear <= 24 ? rawLinear : 24 + 10 * Math.tanh((rawLinear - 24) / 14);
+    return tackSign * sign * degToRad(clamp(clampedMag, 0, 34));
+  };
 
-  const heelRad = tackSign * heelSign * degToRad(clamp(clampedHeelMag, 0, 34)) + spinRollRad;
+  const whiteSailHeelRad = momentToHeelRad(whiteSailHeelMoment);
+  const fullHeelBaseRad = momentToHeelRad(whiteSailHeelMoment + spinHeelMoment);
+  const spinRollRad = spinnaker.active ? degToRad(spinnaker.rollOscillation * 3.8) : 0;
+  const spinHeelDeltaRad = fullHeelBaseRad - whiteSailHeelRad + spinRollRad;
+
+  const heelRad = whiteSailHeelRad + spinHeelDeltaRad;
   const pitchRad =
     Math.sin(timeSec * 1.45) * degToRad(0.72) * clamp(tws / 18, 0.3, 1.3) -
     degToRad(spinnaker.active ? 0.55 : 0);
@@ -832,6 +843,8 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     awsKnots: awFinal.aws,
     boatSpeedKnots,
     heelRad,
+    whiteSailHeelRad,
+    spinHeelDeltaRad,
     pitchRad,
     rudderAngleRad,
     totalEfficiency,

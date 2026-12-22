@@ -246,8 +246,10 @@ function animate() {
   const liveTelemetry = sailEngine.step(dt, state, phys, boat, elapsed);
 
   // 4b. Feed real integrated 3D sail force-vector roll moment into boat heel!
-  // Squaring the pole aft, easing sheets, luffing, or wake-collapsing directly changes the 3D force vector & hull roll!
-  phys.heelRad = phys.heelRad * 0.55 + liveTelemetry.aeroRollRad * 0.45;
+  // Gate the spinnaker's heel contribution strictly by live simulated cloth fill/attachment (`spinFillFactor`),
+  // so a collapsed, shadowed, or stalled kite applies ZERO heeling force until it actually fills!
+  const livePhysHeelRad = phys.whiteSailHeelRad + phys.spinHeelDeltaRad * liveTelemetry.spinFillFactor;
+  phys.heelRad = livePhysHeelRad * 0.50 + liveTelemetry.aeroRollRad * 0.50;
   boat.hullGroup.rotation.z = phys.heelRad;
 
   // 5. Sync 3D sail meshes, control lines (to real simulated cloth corners!), physics telltales, and ocean/wind ring
