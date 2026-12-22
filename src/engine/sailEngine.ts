@@ -104,14 +104,14 @@ export class SailPhysicsEngine {
 
   constructor() {
     // 1. Mainsail: Stiff carbon/Dacron racing laminate + 4 rigid fiberglass battens!
-    // Zero rubber stretch (LRA enabled), crisp foil shape, smooth high damping!
+    // Zero rubber stretch (LRA enabled), crisp foil shape, lively response to wind pressure!
     this.mainSim = new SailClothSim({
       kind: 'main',
       segU: MAIN_SIM_U,
       segV: MAIN_SIM_V,
-      arealDensityKgM2: 0.34,
-      velDamp: 0.968,
-      aeroLoadScale: 1.05,
+      arealDensityKgM2: 0.30,
+      velDamp: 0.966,
+      aeroLoadScale: 1.55,
       warpCompliance: 0.000005,
       weftCompliance: 0.000005,
       shearCompliance: 0.00018,
@@ -124,14 +124,14 @@ export class SailPhysicsEngine {
       leechEdgeCompliance: 0.000015,
     });
 
-    // 2. Genoa: Medium-stiff racing laminate headsail (crisp foil, no ballooning, softer than battened main!)
+    // 2. Genoa: Medium-stiff racing laminate headsail (crisp foil, wind-sensitive!)
     this.genoaSim = new SailClothSim({
       kind: 'genoa',
       segU: GENOA_SIM_U,
       segV: GENOA_SIM_V,
-      arealDensityKgM2: 0.25,
-      velDamp: 0.974,
-      aeroLoadScale: 1.05,
+      arealDensityKgM2: 0.22,
+      velDamp: 0.972,
+      aeroLoadScale: 1.60,
       warpCompliance: 0.000012,
       weftCompliance: 0.000012,
       shearCompliance: 0.00035,
@@ -141,15 +141,15 @@ export class SailPhysicsEngine {
       leechEdgeCompliance: 0.000025,
     });
 
-    // 3. Spinnaker: Ultralight 0.75oz ripstop nylon (~0.036 kg/m² fabric + air inertia)
-    // Inextensible in-plane (no rubber corner stretching!) yet ~75x softer out-of-plane than stiff battened main!
+    // 3. Spinnaker: Ultralight 0.75oz ripstop nylon (~0.036 kg/m² fabric + light air inertia)
+    // Light enough to fill briskly & lift the sheets skyward right at 10 kt TWS!
     this.spinSim = new SailClothSim({
       kind: 'spinnaker',
       segU: SPIN_SIM_U,
       segV: SPIN_SIM_V,
       arealDensityKgM2: 0.036,
-      velDamp: 0.978,
-      aeroLoadScale: 2.15,
+      velDamp: 0.976,
+      aeroLoadScale: 2.45,
       warpCompliance: 0.000022,
       weftCompliance: 0.000022,
       shearCompliance: 0.0014,
@@ -164,9 +164,9 @@ export class SailPhysicsEngine {
       kind: 'genoa',
       segU: STAYSAIL_SIM_U,
       segV: STAYSAIL_SIM_V,
-      arealDensityKgM2: 0.21,
-      velDamp: 0.974,
-      aeroLoadScale: 1.05,
+      arealDensityKgM2: 0.19,
+      velDamp: 0.972,
+      aeroLoadScale: 1.55,
       warpCompliance: 0.000014,
       weftCompliance: 0.000014,
       shearCompliance: 0.00038,
@@ -951,16 +951,17 @@ export class SailPhysicsEngine {
     // 3. Clew corner (iu = SPIN_SIM_U, iv = 0): REAL SPINNAKER SHEET ROPE TETHER to Sheet Lead / Twing Block!
     const clewIdx = this.spinSim.nodeIndex(SPIN_SIM_U, 0);
     const sheetLead = sp.sheetLeadLocal;
-    // Calibrate rope length directly from sheetLead to the physical cloth-constrained clew target
-    // so sheet=1 pulls tight/flat and sheet=0 pays out generous slack allowing clew to float forward & luff to curl!
-    const activeSheetLen = Math.max(
-      1.6,
-      Math.hypot(
-        sp.clewLocal[0] - sheetLead[0],
-        sp.clewLocal[1] - sheetLead[1],
-        sp.clewLocal[2] - sheetLead[2]
-      )
+    // Calibrate rope length directly from sheetLead to the physical cloth-constrained clew target:
+    // Tightening sheet toward 1.0 pulls the rope bar-taut & straps the clew down/aft toward the rail;
+    // easing pays out generous slack so the filled kite lifts the clew & sheets skyward!
+    const rawSheetDist = Math.hypot(
+      sp.clewLocal[0] - sheetLead[0],
+      sp.clewLocal[1] - sheetLead[1],
+      sp.clewLocal[2] - sheetLead[2]
     );
+    const extraEaseSlack = clamp((0.28 - state.spinnaker.spinSheet) / 0.28, 0, 1) * 0.16;
+    const tightStrapScale = 1.0 + extraEaseSlack - clamp((state.spinnaker.spinSheet - 0.55) / 0.45, 0, 1) * 0.16;
+    const activeSheetLen = Math.max(0.85, rawSheetDist * tightStrapScale);
 
     tethers.push({
       nodeIndex: clewIdx,
@@ -968,8 +969,25 @@ export class SailPhysicsEngine {
       ay: sheetLead[1],
       az: sheetLead[2],
       maxLength: activeSheetLen,
-      compliance: 0.00025,
+      compliance: 0.00022,
     });
+
+    // When sheet or twing is pulled hard on a reach/run, direct downward sheet-lead vector pulls clew cleanly down
+    // toward the rail/twing height (matching real block lead geometry without pinching eased floating kites!)
+    const strapDownBlend = clamp(
+      Math.max(state.spinnaker.spinSheet - 0.68, 0) * 2.4 + state.spinnaker.spinTwingSheet * 0.28,
+      0,
+      0.85
+    );
+    if (strapDownBlend > 0.04 && !rig.poleDetached) {
+      pins.push({
+        nodeIndex: clewIdx,
+        x: sp.clewLocal[0],
+        y: sp.clewLocal[1],
+        z: sp.clewLocal[2],
+        weight: strapDownBlend * 0.72,
+      });
+    }
 
     // Snuffer Sock axis for radial compression above sockBottomV
     const sockActive = sp.snufferSock > 0.02;
@@ -1259,7 +1277,7 @@ export class SailPhysicsEngine {
         clamp(1 - mt.stallFrac * 0.55, 0.25, 1);
       effSum += mt.avgEfficiency * 0.52;
       wSum += 0.52;
-      totalHeelMomNm += (mt.heelMomentNm / 1.05) * mainAttach;
+      totalHeelMomNm += (mt.heelMomentNm / 1.55) * mainAttach;
     }
     if (phys.genoa.active && phys.genoa.furlScale > 0.08) {
       const gt = this.genoaSim.totals;
@@ -1270,7 +1288,7 @@ export class SailPhysicsEngine {
       const gw = 0.48 * phys.genoa.furlScale;
       effSum += gt.avgEfficiency * gw;
       wSum += gw;
-      totalHeelMomNm += (gt.heelMomentNm / 1.05) * genoaAttach;
+      totalHeelMomNm += (gt.heelMomentNm / 1.60) * genoaAttach;
     }
 
     let liveSpinFill = 0;
@@ -1292,7 +1310,7 @@ export class SailPhysicsEngine {
       const sw = 0.58 * openFrac;
       effSum += st.avgEfficiency * sw;
       wSum += sw;
-      totalHeelMomNm += (st.heelMomentNm / 2.15) * liveSpinFill;
+      totalHeelMomNm += (st.heelMomentNm / 2.45) * liveSpinFill;
     }
     if (phys.staysail.active) {
       const gst = this.staysailSim.totals;
@@ -1302,7 +1320,7 @@ export class SailPhysicsEngine {
         clamp(1 - gst.stallFrac * 0.55, 0.25, 1);
       effSum += gst.avgEfficiency * 0.22;
       wSum += 0.22;
-      totalHeelMomNm += (gst.heelMomentNm / 1.05) * gsAttach;
+      totalHeelMomNm += (gst.heelMomentNm / 1.55) * gsAttach;
     }
     t.spinFillFactor = liveSpinFill;
     t.aeroEfficiency = wSum > 0 ? clamp(effSum / wSum, 0.08, 1.0) : 0;

@@ -141,8 +141,8 @@ export function sampleLocalWind(
   // Combined with constant boat speed V_b, this naturally rotates AWA aft aloft (real wind twist!).
   const hNorm = clamp(Math.max(0.8, y) / 10.0, 0.15, 1.6);
   const shearMult = Math.pow(hNorm, 0.13);
-  // Subtle natural gust & micro-turbulence so sails feel alive rather than frozen
-  const gust = 1.0 + 0.035 * Math.sin(ctx.timeSec * 0.9 + y * 0.18 + z * 0.12);
+  // Natural gust & micro-turbulence so sails visibly breathe & respond to breeze changes
+  const gust = 1.0 + 0.055 * Math.sin(ctx.timeSec * 0.95 + y * 0.18 + z * 0.12);
   const vTw = ctx.twsMs * shearMult * gust;
 
   // Base true wind velocity vector (air moving TOWARD (-sin(twa), 0, +cos(twa)))

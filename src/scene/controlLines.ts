@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BOAT_DIMS, getForestayPoint, getMainClewT, getMastPoint } from '../physics';
+import { BOAT_DIMS, clamp, getForestayPoint, getMainClewT, getMastPoint } from '../physics';
 import { AppState, CONTROL_METADATA, ControlLineId, PhysicsOutput } from '../types';
 import { BoatSceneHandle, createUniformTube, updateTubeGeometry } from './boat';
 import { MAIN_SIM_U, MAIN_SIM_V, SailPhysicsEngine } from '../engine/sailEngine';
@@ -410,8 +410,18 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     const liveSpinTack = engine.telemetry.spinTack;
     const liveSpinHead = engine.telemetry.spinHead;
 
+    // Spinnaker sheet shows realistic gravity catenary sag in ultra-light air / collapse,
+    // and snaps taut & lifted skyward right at ~10 kt TWS when the kite picks up the sheets!
+    const sheetLoad = clamp(engine.telemetry.spinFillFactor * clamp((state.twsKnots - 4) / 5.5, 0, 1), 0, 1);
+    const sheetSag = (1 - sheetLoad) * 0.72;
+    const sheetMid: [number, number, number] = [
+      (liveSpinClew[0] + phys.spinnaker.sheetLeadLocal[0]) * 0.5,
+      Math.max(BOAT_DIMS.deckY - 0.15, (liveSpinClew[1] + phys.spinnaker.sheetLeadLocal[1]) * 0.5 - sheetSag),
+      (liveSpinClew[2] + phys.spinnaker.sheetLeadLocal[2]) * 0.5,
+    ];
     emit('spinSheet', spinOn, [
       liveSpinClew,
+      sheetMid,
       phys.spinnaker.sheetLeadLocal,
       spinSternLee,
       spinWinchLee,

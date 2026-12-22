@@ -261,25 +261,28 @@ export class SailClothSim {
       const ny = abz * acx - abx * acz;
       const nz = abx * acy - aby * acx;
       const area = 0.5 * Math.hypot(nx, ny, nz);
-      const triMass = Math.max(0.015, area * rho);
+      const minTriMass = this.kind === 'spinnaker' ? 0.002 : 0.008;
+      const triMass = Math.max(minTriMass, area * rho);
       mass[ia] += triMass / 3;
       mass[ib] += triMass / 3;
       mass[ic] += triMass / 3;
     }
 
+    // Realistic areal mass floor: 0.75oz ripstop nylon spinnaker + wet sheet + entrained air inertia (~8.5 kg total)
+    // Light enough to fill briskly & lift the sheets skyward right at 10 kt TWS, yet drops cleanly under gravity when collapsed or in 5 kt drift!
+    const minNodeMass = this.kind === 'spinnaker' ? 0.022 : 0.048;
     for (let i = 0; i < this.nodeCount; i++) {
-      // Slightly heavier reinforced corners (head, tack, clew) for smooth rope stability
-      const m = Math.max(0.08, mass[i]);
+      const m = Math.max(minNodeMass, mass[i]);
       this.invMass[i] = 1.0 / m;
     }
     // Reinforce clew, tack, head corners (heavier hardware on Main/Genoa, ultralight soft shackles on Spinnaker!)
     const iTack = this.nodeIndex(0, 0);
     const iClew = this.nodeIndex(this.segU, 0);
     const iHead = this.nodeIndex(0, this.segV);
-    const minCornerMass = this.kind === 'spinnaker' ? 0.08 : 0.42;
-    this.invMass[iTack] = 1.0 / Math.max(minCornerMass, mass[iTack] * 2.0);
-    this.invMass[iClew] = 1.0 / Math.max(minCornerMass, mass[iClew] * 2.0);
-    this.invMass[iHead] = 1.0 / Math.max(minCornerMass, mass[iHead] * 2.0);
+    const minCornerMass = this.kind === 'spinnaker' ? 0.048 : 0.28;
+    this.invMass[iTack] = 1.0 / Math.max(minCornerMass, mass[iTack] * 1.8);
+    this.invMass[iClew] = 1.0 / Math.max(minCornerMass, mass[iClew] * 1.8);
+    this.invMass[iHead] = 1.0 / Math.max(minCornerMass, mass[iHead] * 1.8);
 
     // Build anisotropic membrane constraints from exact restPos distances!
     const dist = (i: number, j: number): number => {
@@ -578,8 +581,8 @@ export class SailClothSim {
 
     // 1. Update dynamic rest lengths for control lines (leech line, halyard/cunningham, outhaul, mast bend)
     // On stiff sails (Main/Genoa/GS), luff tension (halyard + cunningham) physically shifts excess cloth
-    // camber forward or aft along the chord (moving measured XPBD draftPosPct between ~37% and ~50%)!
-    const draftShift = this.kind !== 'spinnaker' ? clamp(0.41 - this.targetDraftPos, -0.14, 0.10) : 0;
+    // camber forward or aft along the chord (moving measured XPBD draftPosPct between ~38% and ~50%)!
+    const draftShift = this.kind !== 'spinnaker' ? clamp(0.45 - this.targetDraftPos, -0.14, 0.14) : 0;
     for (let c = 0; c < this.constraints.length; c++) {
       const con = this.constraints[c];
       if (con.tag === 1) con.rest = con.baseRest * this.leechTapeScale;
@@ -603,13 +606,13 @@ export class SailClothSim {
           if (Math.abs(iuJ - iuI) === 1) {
             const uMidEdge = (iuI + iuJ) / (2 * this.segU);
             const chordBias = Math.cos(Math.PI * clamp(uMidEdge, 0, 1)); // +1 near luff, -1 near leech
-            mult *= 1 + draftShift * 0.36 * chordBias;
+            mult *= 1 + draftShift * 0.46 * chordBias;
           } else if (iuI === 0 && iuJ >= 2 && iuJ < this.segU) {
             // Matching LRA arc-length redistribution so inextensible laminate LRA allows smooth draft shift!
             const uNode = iuJ / this.segU;
             const fwdBell = Math.sin(Math.PI * clamp(uNode / 0.65, 0, 1)) * (uNode < 0.65 ? 1 : 0);
             const aftBell = Math.sin(Math.PI * clamp((uNode - 0.35) / 0.65, 0, 1)) * (uNode > 0.35 ? 1 : 0);
-            mult *= 1 + draftShift * (0.14 * fwdBell - 0.06 * aftBell);
+            mult *= 1 + draftShift * (0.24 * fwdBell - 0.10 * aftBell);
           }
         }
         con.rest = con.baseRest * mult;
@@ -1170,13 +1173,13 @@ export class SailClothSim {
       let flowState: number; // +1 attached, 0 stalled, -1 luffing/curl, -2 shadow
 
       // Real Birnbaum / Glauert chordwise pressure distribution:
-      // Peak pressure shifts forward (~36%) when halyard/cunningham tension is high and slides aft (~52%) when slack!
-      const pTarget = clamp(this.targetDraftPos, 0.30, 0.56);
+      // In thin-airfoil theory, the suction pressure peak sits ~6% ahead of the geometric max-camber apex!
+      const pTarget = clamp(this.targetDraftPos - 0.06, 0.24, 0.52);
       const suctionExp = Math.log(0.5) / Math.log(pTarget);
       const airfoilSuction =
         this.kind === 'spinnaker'
           ? 0.72 + 0.56 * Math.sin(Math.PI * clamp(uMid, 0.02, 0.98))
-          : 0.34 + 1.18 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), suctionExp));
+          : 0.30 + 1.24 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), suctionExp));
 
       const luffThresholdDeg = this.kind === 'spinnaker' ? 6.5 : 3.5;
       const stallThresholdDeg = this.kind === 'spinnaker' ? 58 : 28;
@@ -1282,12 +1285,11 @@ export class SailClothSim {
       let fz = dirZ * normalForceMag + q * area * dragTan * (rvz / relSpd);
 
       // Real Spinnaker Upward Aerodynamic Lift Vector:
-      // A pressurized curved spinnaker dome vents air downward under the arched foot and develops
-      // strong suction over its upward-sloping upper crown -> real net UPWARD lift that pulls
-      // the clew & sheets skyward whenever filled (which is why spinnaker twings are needed!),
-      // and vanishes when the kite collapses so the sail drops naturally under gravity!
-      if (this.kind === 'spinnaker' && normalForceMag > 0 && flowState >= 0) {
-        const upLiftGain = (0.24 + 0.18 * vMid) * (0.45 + 0.55 * clamp(spinCavityCp / 0.35, 0, 1));
+      // Ramps cleanly from faint drift at 5 kt TWS to full canopy dome lift right at ~9-10 kt TWS,
+      // picking up the clew & sheets skyward at 10 kt and dropping under gravity when collapsed!
+      if (this.kind === 'spinnaker' && normalForceMag > 0 && flowState >= 0 && spinCavityCp > 0.08) {
+        const breezeLiftRamp = clamp((relSpd - 1.35) / 1.55, 0.12, 1.0);
+        const upLiftGain = (0.30 + 0.18 * vMid) * clamp((spinCavityCp - 0.06) / 0.26, 0, 1) * breezeLiftRamp;
         fy += normalForceMag * upLiftGain;
       }
 

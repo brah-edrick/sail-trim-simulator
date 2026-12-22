@@ -403,7 +403,8 @@ export function computeIdealTrim(
   const upwindness = clamp(1 - (absTwaDeg - 40) / 130, 0, 1);
   const reaching = clamp(1 - Math.abs(absTwaDeg - 95) / 55, 0, 1);
 
-  const mainSheet = clamp(lerp(0.08, 0.91, Math.pow(upwindness, 0.85)), 0.05, 0.95);
+  // Leave ample headroom above ideal trim so the user can always trim harder (even over-trim/choke!) in every scenario
+  const mainSheet = clamp(lerp(0.08, 0.84, Math.pow(upwindness, 0.85)), 0.05, 0.90);
   const traveler =
     absTwaDeg < 55
       ? lerp(0.42, -0.05, windFactor)
@@ -433,8 +434,8 @@ export function computeIdealTrim(
   );
   const mastRake = rigType === 'fractional' ? 0.15 : 0.06;
 
-  // Genoa ideal
-  const jibSheet = clamp(lerp(0.14, 0.86, Math.pow(upwindness, 0.8)), 0.12, 0.92);
+  // Genoa ideal (leaves ample headroom up to 1.0 to strap tighter or over-trim!)
+  const jibSheet = clamp(lerp(0.14, 0.78, Math.pow(upwindness, 0.8)), 0.12, 0.86);
   const jibCunningham = clamp(windFactor * 0.55, 0.05, 0.75);
   const jibHalyard = clamp(0.75 + windFactor * 0.22, 0.72, 0.96);
   const jibCar = clamp(lerp(0.58, 0.36, windFactor) + reaching * 0.08, 0.25, 0.75);
@@ -453,8 +454,8 @@ export function computeIdealTrim(
         : 0.5;
   const spinSheet =
     foresail === 'sym'
-      ? clamp(lerp(0.92, 0.34, Math.pow(spinNorm, 0.85)), 0.24, 0.94)
-      : clamp(lerp(0.84, 0.34, spinNorm), 0.24, 0.88);
+      ? clamp(lerp(0.84, 0.32, Math.pow(spinNorm, 0.85)), 0.22, 0.88)
+      : clamp(lerp(0.78, 0.32, spinNorm), 0.22, 0.84);
   const spinTackLine =
     foresail === 'asym'
       ? clamp(lerp(0.92, bowsprit ? 0.24 : 0.14, Math.pow(spinNorm, 0.85)), 0.12, 0.95)
@@ -640,7 +641,7 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   // - Pulling the Guy (spinGuy) brings the pole AFT toward the shrouds AND pulls it slightly DOWN (via guy/twing).
   // - On Asym-on-Pole, the Tack Line runs through the pole jaws to the deck/bowsprit, so bringing the Tack Line IN
   //   acts as a pole downhaul and YANKS THE POLE DOWN — resisted by how tight the Topping Lift is!
-  let poleYawMag = lerp(degToRad(5), degToRad(92), state.spinnaker.spinGuy);
+  let poleYawMag = lerp(degToRad(4), degToRad(96), state.spinnaker.spinGuy);
   let poleSideSign: number = tackSign; // windward side
   let poleDetached = false;
 
@@ -1053,11 +1054,12 @@ function solveMainsail(
   const travelerX = tackSign * m.traveler * BOAT_DIMS.travelerHalfSpan;
 
   const maxBoomDeg = getMaxBoomAngleDeg(rig);
-  const sheetAngleDeg = lerp(maxBoomDeg, 5, m.mainSheet);
-  const travelerAngleOffsetDeg = -m.traveler * 11 * (0.35 + 0.65 * m.mainSheet);
+  // Full trim authority: sheet=1 pulls tight to centerline (~1.5°), and windward traveler pulls boom up to -4.0° windward!
+  const sheetAngleDeg = lerp(maxBoomDeg, 1.5, m.mainSheet);
+  const travelerAngleOffsetDeg = -m.traveler * 11.5 * (0.35 + 0.65 * m.mainSheet);
   // Smooth boom crossover during a Gybe (swings cleanly across centerline around progress = 0.5)
-  // Never allow boom to pass through leeward shrouds (maxBoomDeg) or cross centerline into windward shrouds/backstay
-  let boomMagDeg = clamp(sheetAngleDeg + travelerAngleOffsetDeg, 2.0, maxBoomDeg);
+  // Never allow boom to pass through leeward shrouds (maxBoomDeg)
+  let boomMagDeg = clamp(sheetAngleDeg + travelerAngleOffsetDeg, -4.0, maxBoomDeg);
   if (absAwaDeg < 18) {
     boomMagDeg = lerp(boomMagDeg * 0.15, boomMagDeg, absAwaDeg / 18);
   }
@@ -1272,7 +1274,7 @@ function solveGenoa(
     const dzTack = Math.max(0.1, clewLocal[2] - BOAT_DIMS.forestayDeckZ);
     sheetAngleDeg = radToDeg(Math.atan2(dxTack, dzTack));
   } else {
-    sheetAngleDeg = clamp(lerp(56, 8.5, g.jibSheet) + lateralShiftDeg, 4.5, 68);
+    sheetAngleDeg = clamp(lerp(62, 4.5, g.jibSheet) + lateralShiftDeg, 2.5, 70);
     if (absAwaDeg < 16) {
       sheetAngleDeg = lerp(sheetAngleDeg * 0.12, sheetAngleDeg, absAwaDeg / 16);
     }
@@ -1577,37 +1579,36 @@ function solveSpinnaker(
   let rawClewZ: number;
 
   if (isSym) {
-    // Symmetric kite: clew trims well aft & low toward stern quarter on tight reaches (tensioning leech cleanly!),
-    // and floats wide, forward & HIGH (upward aerodynamic kite lift!) when sheet/twing are eased!
-    const clewYawDeg = lerp(144, 38, Math.pow(sheetEase, 0.82));
+    // Symmetric kite: sheet=1 straps clew deep aft & low toward the stern quarter (160° yaw, 1.45m high!),
+    // while easing lets the clew float wide, forward & SKYWARD (5.35m) under upward kite lift right at 10 kt!
+    const clewYawDeg = lerp(160, 30, Math.pow(sheetEase, 0.82));
     const clewYawRad = degToRad(clewYawDeg);
-    const clewHorizR = clamp(sfMeters * 0.49 * (1 - sp.spinTwingSheet * 0.08), 2.9, 4.65);
+    const clewHorizR = clamp(sfMeters * lerp(0.54, 0.48, sheetEase) * (1 - sp.spinTwingSheet * 0.08), 2.8, 4.85);
     rawClewX = leewardSign * Math.sin(clewYawRad) * clewHorizR;
-    rawClewZ = BOAT_DIMS.mastBaseZ - 0.50 - Math.cos(clewYawRad) * clewHorizR;
+    rawClewZ = BOAT_DIMS.mastBaseZ - 0.35 - Math.cos(clewYawRad) * clewHorizR;
     rawClewY = clamp(
-      lerp(2.45, 4.75, sheetEase) - sp.spinTwingSheet * 1.45 - collapseAmount * 1.15,
-      1.55,
-      4.95
+      lerp(1.50, 5.35, sheetEase) - sp.spinTwingSheet * 1.45 - collapseAmount * 1.15,
+      1.30,
+      5.45
     );
   } else {
-    // Asymmetric kite (A-sail): cut like a giant genoa!
-    // Clew orbits tack at physical foot chord distance (~0.68..0.82 * SF), rising HIGH under upward kite lift
-    // when sheet & twing are eased, and pulled cleanly down as sheet/twing come on!
-    const footChord = sfMeters * lerp(0.82, 0.68, sheetEase) * (1 - collapseAmount * 0.14);
-    const footAngleDeg = clamp(lerp(50, 18, sp.spinSheet) - sp.spinTwingSheet * 6, 15, 56);
+    // Asymmetric kite (A-sail): full trim authority from strapped tight along the rail (9° / 1.45m)
+    // all the way to eased wide & lifting high (60° / 5.25m)!
+    const footChord = sfMeters * lerp(0.77, 0.66, sheetEase) * (1 - collapseAmount * 0.14);
+    const footAngleDeg = clamp(lerp(60, 9.0, sp.spinSheet) - sp.spinTwingSheet * 6, 7.0, 64);
     const footAngleRad = degToRad(footAngleDeg);
     rawClewX = leewardSign * Math.sin(footAngleRad) * footChord;
     rawClewZ = tackLocal[2] + Math.cos(footAngleRad) * footChord;
     rawClewY = clamp(
-      lerp(4.45, 2.35, sp.spinSheet) - sp.spinTwingSheet * 1.35 - collapseAmount * 1.05,
-      1.55,
-      4.85
+      lerp(5.25, 1.45, sp.spinSheet) - sp.spinTwingSheet * 1.45 - collapseAmount * 1.15,
+      1.30,
+      5.45
     );
   }
 
-  // Keep clew cleanly outside hull beam/shrouds on leeward side when aft of the bow
-  if (Math.abs(rawClewX) < 1.95 && rawClewZ > BOAT_DIMS.bowZ + 1.4) {
-    rawClewX = leewardSign * 1.95;
+  // Keep clew cleanly outside hull gunwale on leeward side (allows strapping right down to the rail!)
+  if (Math.abs(rawClewX) < 1.52 && rawClewZ > BOAT_DIMS.bowZ + 1.4) {
+    rawClewX = leewardSign * 1.52;
   }
 
   // Enforce physical cloth chord constraint: flatter reachers can pull a slightly longer chord than deep runners!
@@ -1772,8 +1773,8 @@ function solveStaysail(
   const headLocal = getStaysailStayPoint(rig, 0.985, leewardSign);
 
   const footLength = 3.25;
-  // GS sheets between tight reaching (~13°) and broad reaching (~58°)
-  const sheetAngleDeg = clamp(lerp(58, 12, gs.gsSheet) - (gs.gsLead - 0.5) * 4, 10, 62);
+  // GS sheets between tight reaching (~6.5°) and broad reaching (~64°) for full trim & over-trim authority
+  const sheetAngleDeg = clamp(lerp(64, 6.5, gs.gsSheet) - (gs.gsLead - 0.5) * 5, 5.5, 68);
   const sheetAngleRad = degToRad(sheetAngleDeg);
   // High-cut reaching clew sits cleanly above deck/rail (~2.0..2.7m)
   const clewY = lerp(2.65, 2.05, gs.gsSheet) - (gs.gsLead - 0.5) * 0.25;
