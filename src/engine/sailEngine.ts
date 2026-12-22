@@ -295,7 +295,7 @@ export class SailPhysicsEngine {
     }
 
     // --- 4. AGGREGATE REAL PHYSICS TELEMETRY & TELLTALES ---
-    this.updateTelemetryAndTelltales(phys);
+    this.updateTelemetryAndTelltales(phys, dt);
     return this.telemetry;
   }
 
@@ -863,28 +863,35 @@ export class SailPhysicsEngine {
     const tethers: RopeTether[] = [];
 
     // 1. Head row (iv = SPIN_SIM_V) gathers cleanly to the spinnaker head ring, tethered by SPINNAKER HALYARD!
+    // Orient the small 5cm head-ring spread strictly ALONG tack -> clew so row iv=19 NEVER twists 180° on starboard tack!
     const hoistPt = getMastPoint(rig, rig.spinHalyardMastT);
-    const halyardLen = 0.25 + (1 - state.spinnaker.spinHalyard) * 2.05;
+    const hcDx = sp.clewLocal[0] - sp.tackLocal[0];
+    const hcDz = sp.clewLocal[2] - sp.tackLocal[2];
+    const hcLen = Math.hypot(hcDx, hcDz) || 1;
+    const hcUx = hcDx / hcLen;
+    const hcUz = hcDz / hcLen;
+    const halyardLen = 0.08 + Math.max(0, 0.985 - state.spinnaker.spinHalyard) * 2.15;
     for (let iu = 0; iu <= SPIN_SIM_U; iu++) {
       const idx = this.spinSim.nodeIndex(iu, SPIN_SIM_V);
-      if (state.spinnaker.spinHalyard > 0.96) {
-        // Hard masthead hoist
+      const ringOff = (iu / SPIN_SIM_U - 0.5) * 0.05;
+      if (state.spinnaker.spinHalyard >= 0.985) {
+        // Hard masthead hoist aligned cleanly with tack -> clew chord!
         pins.push({
           nodeIndex: idx,
-          x: hoistPt[0] + (iu / SPIN_SIM_U - 0.5) * 0.08,
+          x: hoistPt[0] + hcUx * ringOff,
           y: hoistPt[1] - 0.05,
-          z: hoistPt[2] - 0.24,
+          z: hoistPt[2] - 0.24 + hcUz * ringOff,
           weight: 1.0,
         });
       } else {
-        // Eased halyard rope tether! Head floats forward & down naturally in the wind!
+        // Continuous eased halyard rope tether! Head floats forward & down smoothly in the wind!
         tethers.push({
           nodeIndex: idx,
-          ax: hoistPt[0],
-          ay: hoistPt[1],
-          az: hoistPt[2] - 0.14,
+          ax: hoistPt[0] + hcUx * ringOff,
+          ay: hoistPt[1] - 0.03,
+          az: hoistPt[2] - 0.18 + hcUz * ringOff,
           maxLength: halyardLen,
-          compliance: 0.0002,
+          compliance: 0.00018,
         });
       }
     }
@@ -1018,20 +1025,18 @@ export class SailPhysicsEngine {
         z: sp.clewLocal[2],
         weight: sheetStrap * 0.72,
       });
-    } else if (state.spinnaker.spinTwingSheet > 0.15 && !rig.poleDetached) {
-      // Twing pulls the rising clew downward in Y ONLY without restricting forward X/Z sheet ease!
-      const c3 = clewIdx * 3;
-      const curClewY = this.spinSim.pos[c3 + 1];
-      if (curClewY > sp.clewLocal[1]) {
-        pins.push({
-          nodeIndex: clewIdx,
-          x: 0,
-          y: sp.clewLocal[1],
-          z: 0,
-          weight: state.spinnaker.spinTwingSheet * 0.28,
-          yOnly: true,
-        });
-      }
+    } else if (state.spinnaker.spinTwingSheet > 0.04 && !rig.poleDetached) {
+      // Continuous unilateral Y-only twing downhaul: pulls rising clew down toward sp.clewLocal[1]
+      // without ever toggling discontinuously or restricting free X/Z forward float!
+      const twStrength = clamp((state.spinnaker.spinTwingSheet - 0.04) / 0.96, 0, 1);
+      pins.push({
+        nodeIndex: clewIdx,
+        x: 0,
+        y: sp.clewLocal[1],
+        z: 0,
+        weight: twStrength * 0.24,
+        yOnly: true,
+      });
     }
 
     // Snuffer Sock axis for radial compression above sockBottomV
@@ -1233,7 +1238,7 @@ export class SailPhysicsEngine {
     this.telemetry.staysailClew = this.staysailSim.totals.clewPos;
   }
 
-  private updateTelemetryAndTelltales(phys: PhysicsOutput): void {
+  private updateTelemetryAndTelltales(phys: PhysicsOutput, dt: number): void {
     const t = this.telemetry;
 
     // 1. Live VSPARS cross-section scans directly from actual simulated 3D cloth!
@@ -1376,8 +1381,9 @@ export class SailPhysicsEngine {
     const absRad = Math.abs(signedRawRad);
     const softRad = absRad <= 0.42 ? absRad : 0.42 + 0.18 * Math.tanh((absRad - 0.42) / 0.25);
     const targetRollRad = Math.sign(signedRawRad) * clamp(softRad, 0, 0.58);
-    // Smooth hull roll inertia so dynamic force vector changes roll the boat organically without jitter
-    this.smoothedAeroRollRad += (targetRollRad - this.smoothedAeroRollRad) * 0.14;
+    // Framerate-independent hull roll inertia so dynamic force vector changes roll the boat organically without jitter
+    const rollAlpha = 1 - Math.exp(-clamp(dt, 0.004, 0.05) * 9.4);
+    this.smoothedAeroRollRad += (targetRollRad - this.smoothedAeroRollRad) * rollAlpha;
     t.aeroRollRad = this.smoothedAeroRollRad;
     t.aeroHeelDeg = (this.smoothedAeroRollRad * 180) / Math.PI;
   }

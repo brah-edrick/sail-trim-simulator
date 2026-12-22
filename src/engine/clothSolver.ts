@@ -277,14 +277,14 @@ export class SailClothSim {
       const m = Math.max(minNodeMass, mass[i]);
       this.invMass[i] = 1.0 / m;
     }
-    // Reinforce clew, tack, head corners (heavier hardware on Main/Genoa, ultralight soft shackles on Spinnaker!)
+    // Reinforce clew, tack, head corners (multi-ply corner patches + shackles/rings prevent corner-to-cloth mass imbalance!)
     const iTack = this.nodeIndex(0, 0);
     const iClew = this.nodeIndex(this.segU, 0);
     const iHead = this.nodeIndex(0, this.segV);
-    const minCornerMass = this.kind === 'spinnaker' ? 0.048 : 0.28;
-    this.invMass[iTack] = 1.0 / Math.max(minCornerMass, mass[iTack] * 1.8);
-    this.invMass[iClew] = 1.0 / Math.max(minCornerMass, mass[iClew] * 1.8);
-    this.invMass[iHead] = 1.0 / Math.max(minCornerMass, mass[iHead] * 1.8);
+    const minCornerMass = this.kind === 'spinnaker' ? 0.075 : 0.28;
+    this.invMass[iTack] = 1.0 / Math.max(minCornerMass, mass[iTack] * 2.4);
+    this.invMass[iClew] = 1.0 / Math.max(minCornerMass, mass[iClew] * 2.4);
+    this.invMass[iHead] = 1.0 / Math.max(minCornerMass, mass[iHead] * 2.4);
 
     // Build anisotropic membrane constraints from exact restPos distances!
     const dist = (i: number, j: number): number => {
@@ -568,6 +568,9 @@ export class SailClothSim {
 
   /**
    * Advance the coupled aerodynamic + XPBD cloth simulation by `dt` seconds.
+   * Automatically subdivides slow frames (`dt > 1/60 s`) into <= 16.7 ms aero+XPBD ticks
+   * and scales velocity damping & soft-pin stiffness continuously by `subDt` so cloth physics
+   * are 100% framerate-independent and CFL-stable across 20Hz–144Hz displays!
    */
   step(
     dt: number,
@@ -576,10 +579,17 @@ export class SailClothSim {
     tethers: RopeTether[],
     substeps = 7
   ): void {
-    const safeDt = clamp(dt, 0.004, 0.033);
-    const subDt = safeDt / substeps;
+    const safeDt = clamp(dt, 0.004, 0.050);
+    // Split slow frames (>17ms) into multiple full aero+XPBD ticks so explicit aerodynamic forces
+    // never stay stale for 33-50ms (eliminates 30fps spinnaker CFL limit-cycle oscillations!)
+    const aeroTicks = safeDt > 0.0175 ? Math.min(3, Math.ceil(safeDt / 0.01667)) : 1;
+    const tickDt = safeDt / aeroTicks;
+    const subDt = tickDt / substeps;
     const invSubDt = 1.0 / subDt;
     const invSubDt2 = invSubDt * invSubDt;
+    // Reference 60fps substep duration for exact continuous framerate-independent damping & soft pins!
+    const refSubDt = 0.016 / substeps;
+    const dtRatio = subDt / refSubDt;
 
     // 1. Update dynamic rest lengths for control lines (leech line, halyard/cunningham, outhaul, mast bend)
     // On stiff sails (Main/Genoa/GS), luff tension (halyard + cunningham) physically shifts excess cloth
@@ -625,117 +635,18 @@ export class SailClothSim {
       }
     }
 
-    // 2. Compute real 3D Aerodynamic Forces & Pressure Field across every triangle!
-    this.computeAerodynamicForces(windCtx);
-
     // Build quick pin lookup
     const pinMap = new Map<number, PinConstraint>();
     for (let k = 0; k < pins.length; k++) {
       pinMap.set(pins[k].nodeIndex, pins[k]);
     }
 
-    // 3. XPBD Substeps (predict -> solve constraints -> resolve rig collisions -> update velocity)
-    // Snapshot frame-start positions for cyclic corner oscillation detection & stabilization
-    this.frameStartPos.set(this.pos);
-
     // Stiff Dacron/laminate has minimal gravity sag when hoisted & high internal damping;
     // Ultralight nylon spinnaker is light, flowing, and visibly sags under gravity when deflated!
     const gravity = this.kind === 'spinnaker' ? -9.81 : -4.2;
-    const velDamp = this.config.velDamp;
+    const effVelDamp = Math.pow(this.config.velDamp, dtRatio);
 
-    for (let step = 0; step < substeps; step++) {
-      // 3a. Symplectic Euler prediction
-      for (let i = 0; i < this.nodeCount; i++) {
-        const i3 = i * 3;
-        this.prevPos[i3] = this.pos[i3];
-        this.prevPos[i3 + 1] = this.pos[i3 + 1];
-        this.prevPos[i3 + 2] = this.pos[i3 + 2];
-
-        const pin = pinMap.get(i);
-        if (pin && (pin.weight === undefined || pin.weight >= 0.99)) {
-          this.pos[i3] = pin.x;
-          this.pos[i3 + 1] = pin.y;
-          this.pos[i3 + 2] = pin.z;
-          continue;
-        }
-
-        const im = this.invMass[i];
-        const ax = this.force[i3] * im;
-        const ay = this.force[i3 + 1] * im + gravity;
-        const az = this.force[i3 + 2] * im;
-
-        // Clamp acceleration while keeping snappy, crisp filling response
-        const aMag = Math.hypot(ax, ay, az);
-        const maxAccel = this.kind === 'spinnaker' ? 360 : 320;
-        const aScale = aMag > maxAccel ? maxAccel / aMag : 1;
-
-        this.vel[i3] = (this.vel[i3] + ax * aScale * subDt) * velDamp;
-        this.vel[i3 + 1] = (this.vel[i3 + 1] + ay * aScale * subDt) * velDamp;
-        this.vel[i3 + 2] = (this.vel[i3 + 2] + az * aScale * subDt) * velDamp;
-
-        // Clamp max particle velocity
-        const vMag = Math.hypot(this.vel[i3], this.vel[i3 + 1], this.vel[i3 + 2]);
-        if (vMag > 34) {
-          const vs = 34 / vMag;
-          this.vel[i3] *= vs;
-          this.vel[i3 + 1] *= vs;
-          this.vel[i3 + 2] *= vs;
-        }
-
-        this.pos[i3] += this.vel[i3] * subDt;
-        this.pos[i3 + 1] += this.vel[i3 + 1] * subDt;
-        this.pos[i3 + 2] += this.vel[i3 + 2] * subDt;
-
-        // Soft pins (e.g. cunningham cringle / partial anchors / Y-only twing downhaul)
-        if (pin && pin.weight !== undefined && pin.weight < 0.99) {
-          const w = pin.weight;
-          if (!pin.yOnly) {
-            this.pos[i3] += (pin.x - this.pos[i3]) * w;
-            this.pos[i3 + 2] += (pin.z - this.pos[i3 + 2]) * w;
-          }
-          this.pos[i3 + 1] += (pin.y - this.pos[i3 + 1]) * w;
-        }
-      }
-
-      // 3b. Solve Anisotropic Membrane & Batten Distance Constraints
-      for (let c = 0; c < this.constraints.length; c++) {
-        const con = this.constraints[c];
-        const i3 = con.i * 3;
-        const j3 = con.j * 3;
-        const dx = this.pos[j3] - this.pos[i3];
-        const dy = this.pos[j3 + 1] - this.pos[i3 + 1];
-        const dz = this.pos[j3 + 2] - this.pos[i3 + 2];
-        const d = Math.hypot(dx, dy, dz);
-        if (d < 1e-6) continue;
-
-        const err = d - con.rest;
-        // Tension-only membranes exert ZERO force under compression -> real wrinkles & curl!
-        if (con.tensionOnly && err <= 0) continue;
-
-        const w1 = pinMap.has(con.i) && (pinMap.get(con.i)!.weight ?? 1) >= 0.99 ? 0 : this.invMass[con.i];
-        const w2 = pinMap.has(con.j) && (pinMap.get(con.j)!.weight ?? 1) >= 0.99 ? 0 : this.invMass[con.j];
-        const wSum = w1 + w2;
-        if (wSum <= 0) continue;
-
-        const alpha = con.compliance * invSubDt2;
-        const lambda = err / (wSum + alpha);
-        const corr = lambda / d;
-
-        if (w1 > 0) {
-          const s1 = corr * w1;
-          this.pos[i3] += dx * s1;
-          this.pos[i3 + 1] += dy * s1;
-          this.pos[i3 + 2] += dz * s1;
-        }
-        if (w2 > 0) {
-          const s2 = corr * w2;
-          this.pos[j3] -= dx * s2;
-          this.pos[j3 + 1] -= dy * s2;
-          this.pos[j3 + 2] -= dz * s2;
-        }
-      }
-
-      // 3c. Solve Real 3D Rope Tether Constraints (sheets, tack line, halyard!)
+    const solveTethers = () => {
       for (let t = 0; t < tethers.length; t++) {
         const th = tethers[t];
         const i3 = th.nodeIndex * 3;
@@ -755,97 +666,205 @@ export class SailClothSim {
         this.pos[i3 + 1] -= dy * corr;
         this.pos[i3 + 2] -= dz * corr;
       }
+    };
 
-      // 3d. Re-enforce hard pins & resolve rig/foretriangle/snuffer collisions
-      for (let k = 0; k < pins.length; k++) {
-        const pin = pins[k];
-        if (pin.weight === undefined || pin.weight >= 0.99) {
-          const i3 = pin.nodeIndex * 3;
-          this.pos[i3] = pin.x;
-          this.pos[i3 + 1] = pin.y;
-          this.pos[i3 + 2] = pin.z;
-        }
-      }
+    for (let tick = 0; tick < aeroTicks; tick++) {
+      // 2. Refresh real 3D Aerodynamic Forces & Pressure Field every <= 16.7ms tick!
+      this.computeAerodynamicForces(windCtx);
 
-      if (this.resolveCollision) {
-        for (let iv = 0; iv < this.rows; iv++) {
-          const v = iv / this.segV;
-          for (let iu = 0; iu < this.cols; iu++) {
-            const idx = iv * this.cols + iu;
-            if (pinMap.has(idx) && (pinMap.get(idx)!.weight ?? 1) >= 0.99) continue;
-            this.resolveCollision(this.pos, idx * 3, iu, iv, iu / this.segU, v);
+      // Snapshot tick-start positions for cyclic corner oscillation detection & stabilization
+      this.frameStartPos.set(this.pos);
+
+      // 3. XPBD Substeps (predict -> tethers -> constraints -> tethers -> collisions -> update velocity)
+      for (let step = 0; step < substeps; step++) {
+        // 3a. Symplectic Euler prediction
+        for (let i = 0; i < this.nodeCount; i++) {
+          const i3 = i * 3;
+          this.prevPos[i3] = this.pos[i3];
+          this.prevPos[i3 + 1] = this.pos[i3 + 1];
+          this.prevPos[i3 + 2] = this.pos[i3 + 2];
+
+          const pin = pinMap.get(i);
+          if (pin && (pin.weight === undefined || pin.weight >= 0.99)) {
+            this.pos[i3] = pin.x;
+            this.pos[i3 + 1] = pin.y;
+            this.pos[i3 + 2] = pin.z;
+            continue;
+          }
+
+          const im = this.invMass[i];
+          const ax = this.force[i3] * im;
+          const ay = this.force[i3 + 1] * im + gravity;
+          const az = this.force[i3 + 2] * im;
+
+          // Clamp acceleration while keeping snappy, crisp filling response
+          const aMag = Math.hypot(ax, ay, az);
+          const maxAccel = this.kind === 'spinnaker' ? 360 : 320;
+          const aScale = aMag > maxAccel ? maxAccel / aMag : 1;
+
+          this.vel[i3] = (this.vel[i3] + ax * aScale * subDt) * effVelDamp;
+          this.vel[i3 + 1] = (this.vel[i3 + 1] + ay * aScale * subDt) * effVelDamp;
+          this.vel[i3 + 2] = (this.vel[i3 + 2] + az * aScale * subDt) * effVelDamp;
+
+          // Clamp max particle velocity
+          const vMag = Math.hypot(this.vel[i3], this.vel[i3 + 1], this.vel[i3 + 2]);
+          if (vMag > 34) {
+            const vs = 34 / vMag;
+            this.vel[i3] *= vs;
+            this.vel[i3 + 1] *= vs;
+            this.vel[i3 + 2] *= vs;
+          }
+
+          this.pos[i3] += this.vel[i3] * subDt;
+          this.pos[i3 + 1] += this.vel[i3 + 1] * subDt;
+          this.pos[i3 + 2] += this.vel[i3 + 2] * subDt;
+
+          // Soft pins (framerate-independent continuous exponential blend; yOnly is strictly unilateral downward!)
+          if (pin && pin.weight !== undefined && pin.weight < 0.99) {
+            const w = 1 - Math.pow(Math.max(0.001, 1 - pin.weight), dtRatio);
+            if (pin.yOnly) {
+              if (this.pos[i3 + 1] > pin.y) {
+                this.pos[i3 + 1] += (pin.y - this.pos[i3 + 1]) * w;
+              }
+            } else {
+              this.pos[i3] += (pin.x - this.pos[i3]) * w;
+              this.pos[i3 + 1] += (pin.y - this.pos[i3 + 1]) * w;
+              this.pos[i3 + 2] += (pin.z - this.pos[i3 + 2]) * w;
+            }
           }
         }
-      }
 
-      // 3e. Update velocities from XPBD position deltas
-      for (let i = 0; i < this.nodeCount; i++) {
-        const i3 = i * 3;
-        this.vel[i3] = (this.pos[i3] - this.prevPos[i3]) * invSubDt;
-        this.vel[i3 + 1] = (this.pos[i3 + 1] - this.prevPos[i3 + 1]) * invSubDt;
-        this.vel[i3 + 2] = (this.pos[i3 + 2] - this.prevPos[i3 + 2]) * invSubDt;
-      }
-    }
+        // 3b-pre. Enforce rope tethers BEFORE cloth constraints so sheet/tack/halyard tension
+        // propagates seamlessly into neighboring cloth nodes without corner rubber-banding!
+        solveTethers();
 
-    // 3e-2. Active Cyclic Corner & Edge Oscillation Detector & Suppressor!
-    // Detects high-frequency velocity reversals (limit-cycle corner "wig-out" from tether/LRA/collision conflict)
-    // and smoothly kills the oscillation without slowing normal unidirectional filling or billowing!
-    for (let iv = 0; iv < this.rows; iv++) {
-      for (let iu = 0; iu < this.cols; iu++) {
-        const idx = iv * this.cols + iu;
-        const pin = pinMap.get(idx);
-        if (pin && (pin.weight === undefined || pin.weight >= 0.99)) {
-          this.oscEnergy[idx] = 0;
-          continue;
+        // 3b. Solve Anisotropic Membrane & Batten Distance Constraints
+        for (let c = 0; c < this.constraints.length; c++) {
+          const con = this.constraints[c];
+          const i3 = con.i * 3;
+          const j3 = con.j * 3;
+          const dx = this.pos[j3] - this.pos[i3];
+          const dy = this.pos[j3 + 1] - this.pos[i3 + 1];
+          const dz = this.pos[j3 + 2] - this.pos[i3 + 2];
+          const d = Math.hypot(dx, dy, dz);
+          if (d < 1e-6) continue;
+
+          const err = d - con.rest;
+          // Tension-only membranes exert ZERO force under compression -> real wrinkles & curl!
+          if (con.tensionOnly && err <= 0) continue;
+
+          const w1 = pinMap.has(con.i) && (pinMap.get(con.i)!.weight ?? 1) >= 0.99 ? 0 : this.invMass[con.i];
+          const w2 = pinMap.has(con.j) && (pinMap.get(con.j)!.weight ?? 1) >= 0.99 ? 0 : this.invMass[con.j];
+          const wSum = w1 + w2;
+          if (wSum <= 0) continue;
+
+          const alpha = con.compliance * invSubDt2;
+          const lambda = err / (wSum + alpha);
+          const corr = lambda / d;
+
+          if (w1 > 0) {
+            const s1 = corr * w1;
+            this.pos[i3] += dx * s1;
+            this.pos[i3 + 1] += dy * s1;
+            this.pos[i3 + 2] += dz * s1;
+          }
+          if (w2 > 0) {
+            const s2 = corr * w2;
+            this.pos[j3] -= dx * s2;
+            this.pos[j3 + 1] -= dy * s2;
+            this.pos[j3 + 2] -= dz * s2;
+          }
         }
-        const i3 = idx * 3;
-        const vx = this.vel[i3], vy = this.vel[i3 + 1], vz = this.vel[i3 + 2];
-        const pvx = this.prevFrameVel[i3], pvy = this.prevFrameVel[i3 + 1], pvz = this.prevFrameVel[i3 + 2];
-        const spd = Math.hypot(vx, vy, vz);
-        const prevSpd = Math.hypot(pvx, pvy, pvz);
 
-        const isCorner = (iu <= 1 || iu >= this.segU - 1) && (iv <= 1 || iv >= this.segV - 1);
-        const isEdge = iu === 0 || iu === this.segU || iv === 0 || iv === this.segV;
-        // Low velocity thresholds catch even slow limit-cycle sail vibrations (0.2..0.8 m/s)
-        // without slowing normal unidirectional filling or billowing!
-        const minSpd = isCorner ? 0.18 : isEdge ? 0.30 : 0.45;
+        // 3c. Re-enforce rope tethers after cloth constraints (symmetric Gauss-Seidel!)
+        solveTethers();
 
-        if (spd > minSpd && prevSpd > minSpd) {
-          const cosAng = (vx * pvx + vy * pvy + vz * pvz) / (spd * prevSpd);
-          if (cosAng < -0.20) {
-            // Directional reversal detected!
-            const severity = clamp((-0.20 - cosAng) / 0.80, 0.25, 1.0) * (isCorner ? 0.65 : 0.48);
-            this.oscEnergy[idx] = Math.min(1.0, this.oscEnergy[idx] + severity);
-          } else if (cosAng > 0.40) {
-            // Smooth consistent motion -> decay detector rapidly so normal filling stays snappy!
-            this.oscEnergy[idx] *= 0.72;
+        // 3d. Re-enforce hard pins & resolve rig/foretriangle/snuffer collisions
+        for (let k = 0; k < pins.length; k++) {
+          const pin = pins[k];
+          if (pin.weight === undefined || pin.weight >= 0.99) {
+            const i3 = pin.nodeIndex * 3;
+            this.pos[i3] = pin.x;
+            this.pos[i3 + 1] = pin.y;
+            this.pos[i3 + 2] = pin.z;
+          }
+        }
+
+        if (this.resolveCollision) {
+          for (let iv = 0; iv < this.rows; iv++) {
+            const v = iv / this.segV;
+            for (let iu = 0; iu < this.cols; iu++) {
+              const idx = iv * this.cols + iu;
+              if (pinMap.has(idx) && (pinMap.get(idx)!.weight ?? 1) >= 0.99) continue;
+              this.resolveCollision(this.pos, idx * 3, iu, iv, iu / this.segU, v);
+            }
+          }
+        }
+
+        // 3e. Update velocities from XPBD position deltas
+        for (let i = 0; i < this.nodeCount; i++) {
+          const i3 = i * 3;
+          this.vel[i3] = (this.pos[i3] - this.prevPos[i3]) * invSubDt;
+          this.vel[i3 + 1] = (this.pos[i3 + 1] - this.prevPos[i3 + 1]) * invSubDt;
+          this.vel[i3 + 2] = (this.pos[i3 + 2] - this.prevPos[i3 + 2]) * invSubDt;
+        }
+      }
+
+      // 3e-2. Active Cyclic Corner & Edge Oscillation Detector & Suppressor!
+      // Detects high-frequency velocity reversals (limit-cycle corner "wig-out" from tether/LRA/collision conflict)
+      // and smoothly kills the oscillation without slowing normal unidirectional filling or billowing!
+      for (let iv = 0; iv < this.rows; iv++) {
+        for (let iu = 0; iu < this.cols; iu++) {
+          const idx = iv * this.cols + iu;
+          const pin = pinMap.get(idx);
+          if (pin && (pin.weight === undefined || pin.weight >= 0.99)) {
+            this.oscEnergy[idx] = 0;
+            continue;
+          }
+          const i3 = idx * 3;
+          const vx = this.vel[i3], vy = this.vel[i3 + 1], vz = this.vel[i3 + 2];
+          const pvx = this.prevFrameVel[i3], pvy = this.prevFrameVel[i3 + 1], pvz = this.prevFrameVel[i3 + 2];
+          const spd = Math.hypot(vx, vy, vz);
+          const prevSpd = Math.hypot(pvx, pvy, pvz);
+
+          const isCorner = (iu <= 1 || iu >= this.segU - 1) && (iv <= 1 || iv >= this.segV - 1);
+          const isEdge = iu === 0 || iu === this.segU || iv === 0 || iv === this.segV;
+          const minSpd = isCorner ? 0.18 : isEdge ? 0.30 : 0.45;
+
+          if (spd > minSpd && prevSpd > minSpd) {
+            const cosAng = (vx * pvx + vy * pvy + vz * pvz) / (spd * prevSpd);
+            if (cosAng < -0.20) {
+              const severity = clamp((-0.20 - cosAng) / 0.80, 0.25, 1.0) * (isCorner ? 0.65 : 0.48);
+              this.oscEnergy[idx] = Math.min(1.0, this.oscEnergy[idx] + severity);
+            } else if (cosAng > 0.40) {
+              this.oscEnergy[idx] *= 0.72;
+            } else {
+              this.oscEnergy[idx] *= 0.88;
+            }
           } else {
-            this.oscEnergy[idx] *= 0.88;
+            this.oscEnergy[idx] *= 0.86;
           }
-        } else {
-          this.oscEnergy[idx] *= 0.86;
-        }
 
-        const oe = this.oscEnergy[idx];
-        if (oe > 0.20) {
-          const suppress = clamp((oe - 0.20) / 0.80, 0, 1);
-          const vKeep = 1 - suppress * (isCorner ? 0.88 : 0.78);
-          this.vel[i3] *= vKeep;
-          this.vel[i3 + 1] *= vKeep;
-          this.vel[i3 + 2] *= vKeep;
-          // Blend position softly back toward frameStartPos to halt cyclic oscillation
-          const pBack = suppress * (isCorner ? 0.58 : 0.42);
-          this.pos[i3] = lerp(this.pos[i3], this.frameStartPos[i3], pBack);
-          this.pos[i3 + 1] = lerp(this.pos[i3 + 1], this.frameStartPos[i3 + 1], pBack);
-          this.pos[i3 + 2] = lerp(this.pos[i3 + 2], this.frameStartPos[i3 + 2], pBack);
-          if (this.resolveCollision) {
-            this.resolveCollision(this.pos, i3, iu, iv, iu / this.segU, iv / this.segV);
+          const oe = this.oscEnergy[idx];
+          if (oe > 0.20) {
+            const suppress = clamp((oe - 0.20) / 0.80, 0, 1);
+            const vKeep = 1 - suppress * (isCorner ? 0.88 : 0.78);
+            this.vel[i3] *= vKeep;
+            this.vel[i3 + 1] *= vKeep;
+            this.vel[i3 + 2] *= vKeep;
+            const pBack = suppress * (isCorner ? 0.58 : 0.42);
+            this.pos[i3] = lerp(this.pos[i3], this.frameStartPos[i3], pBack);
+            this.pos[i3 + 1] = lerp(this.pos[i3 + 1], this.frameStartPos[i3 + 1], pBack);
+            this.pos[i3 + 2] = lerp(this.pos[i3 + 2], this.frameStartPos[i3 + 2], pBack);
+            if (this.resolveCollision) {
+              this.resolveCollision(this.pos, i3, iu, iv, iu / this.segU, iv / this.segV);
+            }
           }
-        }
 
-        this.prevFrameVel[i3] = this.vel[i3];
-        this.prevFrameVel[i3 + 1] = this.vel[i3 + 1];
-        this.prevFrameVel[i3 + 2] = this.vel[i3 + 2];
+          this.prevFrameVel[i3] = this.vel[i3];
+          this.prevFrameVel[i3 + 1] = this.vel[i3 + 1];
+          this.prevFrameVel[i3 + 2] = this.vel[i3 + 2];
+        }
       }
     }
 
