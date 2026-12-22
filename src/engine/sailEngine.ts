@@ -112,7 +112,7 @@ export class SailPhysicsEngine {
       arealDensityKgM2: 0.38,
       addedAirDensityKgM2: 0.022,
       clewSheetMassKg: 0.55,
-      velDamp: 0.960,
+      velDamp: 0.950,
       aeroLoadScale: 1.45,
       warpCompliance: 0.000005,
       weftCompliance: 0.000005,
@@ -134,7 +134,7 @@ export class SailPhysicsEngine {
       arealDensityKgM2: 0.28,
       addedAirDensityKgM2: 0.020,
       clewSheetMassKg: 1.15,
-      velDamp: 0.964,
+      velDamp: 0.954,
       aeroLoadScale: 1.50,
       warpCompliance: 0.000012,
       weftCompliance: 0.000012,
@@ -155,7 +155,7 @@ export class SailPhysicsEngine {
       arealDensityKgM2: 0.046,
       addedAirDensityKgM2: 0.042,
       clewSheetMassKg: 0.72,
-      velDamp: 0.986,
+      velDamp: 0.984,
       aeroLoadScale: 2.15,
       warpCompliance: 0.000022,
       weftCompliance: 0.000022,
@@ -174,7 +174,7 @@ export class SailPhysicsEngine {
       arealDensityKgM2: 0.21,
       addedAirDensityKgM2: 0.018,
       clewSheetMassKg: 0.70,
-      velDamp: 0.964,
+      velDamp: 0.954,
       aeroLoadScale: 1.48,
       warpCompliance: 0.000014,
       weftCompliance: 0.000014,
@@ -726,13 +726,14 @@ export class SailPhysicsEngine {
       if (pos[i3 + 1] < BOAT_DIMS.deckY + 0.28) {
         pos[i3 + 1] = BOAT_DIMS.deckY + 0.28;
       }
-      // Keep overlapping genoa outside mast tube
+      // Keep overlapping genoa outside mast tube (smoothly tapered near forestay hounds so upper leech never buzzes!)
       const mastPt = getMastPoint(rig, clamp((pos[i3 + 1] - rig.mastBaseY) / rig.mastHeight, 0, 1));
       const dxM = pos[i3] - mastPt[0];
       const dzM = pos[i3 + 2] - mastPt[2];
       const rM = Math.hypot(dxM, dzM);
-      if (rM < 0.22 && v < 0.95) {
-        pos[i3] = mastPt[0] + side * 0.22;
+      const mastClearR = lerp(0.22, 0.07, clamp((v - 0.75) / 0.22, 0, 1));
+      if (rM < mastClearR && v < 0.95) {
+        pos[i3] = mastPt[0] + side * mastClearR;
       }
     };
 
@@ -1121,7 +1122,7 @@ export class SailPhysicsEngine {
     };
 
     if (needWarmup) {
-      for (let w = 0; w < 36; w++) {
+      for (let w = 0; w < 44; w++) {
         this.spinSim.step(0.016, windCtx, pins, tethers, 6, true);
       }
     } else {

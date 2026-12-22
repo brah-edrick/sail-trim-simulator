@@ -226,7 +226,7 @@ export function createSailsScene(): SailsSceneHandle {
     writePressureColors: boolean
   ) => {
     const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
-    (posAttr.array as Float32Array).set(sim.pos);
+    (posAttr.array as Float32Array).set(sim.renderPos);
     posAttr.needsUpdate = true;
     geo.computeVertexNormals();
 

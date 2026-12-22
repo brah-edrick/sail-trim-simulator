@@ -77,31 +77,27 @@ export function evaluateVerticalWindShear(
   signedTwaRad: number,
   boatSpeedMs: number,
   water: WaterBoundaryParams,
-  timeSec = 0,
-  x = 0,
-  z = 0
+  _timeSec = 0,
+  _x = 0,
+  _z = 0
 ): VerticalShearSample {
-  // Live wave-surface elevation modulation right near the ocean surface (fades cleanly by y ~ 4.5m)
-  const windFromX = Math.sin(signedTwaRad);
-  const windFromZ = -Math.cos(signedTwaRad);
-  const waveProj = x * windFromX + z * windFromZ;
-  const nearWaterMask = Math.exp(-Math.max(0, y - 0.5) / 2.2);
-  const localWaveY = Math.sin(waveProj * 0.34 + timeSec * 1.8) * water.waveAmpM;
-
-  const zEff = Math.max(0.18, y - water.waveDispM - localWaveY * 0.65 * nearWaterMask);
+  // Steady marine boundary-layer height above aerodynamic water-wave surface (Charnock z0 + sea-state wave displacement).
+  // Deliberately free of artificial high-frequency sine pumping so steady wind holds rock-solid sails!
+  const zEff = Math.max(0.22, y - water.waveDispM);
   const zRef = Math.max(2.0, 10.0 - water.waveDispM);
 
   const lnRef = Math.log(zRef / water.z0);
-  const shearMult = clamp(Math.log(Math.max(water.z0 * 1.4, zEff) / water.z0) / lnRef, 0.28, 1.14);
+  const shearMult = clamp(Math.log(Math.max(water.z0 * 1.4, zEff) / water.z0) / lnRef, 0.32, 1.12);
 
-  // Subtle marine Ekman boundary-layer directional veer (~2.2° across 1.5m -> 15m):
-  // surface water friction backs true wind slightly near the ocean relative to free-stream aloft
+  // Subtle symmetric marine Ekman boundary-layer directional veer (~1.6° across deck -> masthead):
+  // surface water friction backs wind slightly toward the bow near the ocean vs free-stream aloft
+  const tackSign = signedTwaRad >= 0 ? 1 : -1;
   const ekmanVeerRad = clamp(
-    degToRad(1.05) * Math.log(clamp(zEff / zRef, 0.08, 1.8)),
-    degToRad(-2.6),
-    degToRad(1.0)
+    degToRad(0.75) * Math.log(clamp(zEff / zRef, 0.10, 1.8)),
+    degToRad(-1.7),
+    degToRad(0.7)
   );
-  const localTwaRad = signedTwaRad + ekmanVeerRad;
+  const localTwaRad = signedTwaRad + tackSign * ekmanVeerRad;
   const localTwsMs = twsMs10m * shearMult;
 
   const vx = -localTwsMs * Math.sin(localTwaRad);

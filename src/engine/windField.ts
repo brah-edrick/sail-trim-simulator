@@ -175,9 +175,9 @@ export function sampleLocalWind(
     x,
     z
   );
-  // Subtle natural spatial breeze shimmer (slightly richer when variable wind is enabled)
-  const shimmerAmp = ctx.windVariability ? 0.032 : 0.016;
-  const gust = 1.0 + shimmerAmp * Math.sin(ctx.timeSec * 0.92 + y * 0.18 + z * 0.12);
+  // Only inject subtle micro-shimmer when variable wind is enabled; steady wind stays genuinely steady!
+  const shimmerAmp = ctx.windVariability ? 0.022 : 0.0;
+  const gust = shimmerAmp > 0 ? 1.0 + shimmerAmp * Math.sin(ctx.timeSec * 0.92 + y * 0.18 + z * 0.12) : 1.0;
   const vTw = shear.twsMs * gust;
 
   // Base true wind velocity vector (air moving TOWARD (-sin(twa), 0, +cos(twa)))

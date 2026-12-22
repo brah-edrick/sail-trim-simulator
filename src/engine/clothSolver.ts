@@ -102,6 +102,7 @@ export class SailClothSim {
 
   // Particle buffers (boat-local meters)
   readonly pos: Float32Array;
+  readonly renderPos: Float32Array;  // Output-only visual positions (faired for stiff laminates, ZERO feedback into XPBD!)
   readonly prevPos: Float32Array;
   readonly vel: Float32Array;
   readonly gravMass: Float32Array;   // True fabric + hardware + sheet weight mass (subject to Earth gravity g = -9.81!)
@@ -181,6 +182,7 @@ export class SailClothSim {
     this.nodeCount = this.cols * this.rows;
 
     this.pos = new Float32Array(this.nodeCount * 3);
+    this.renderPos = new Float32Array(this.nodeCount * 3);
     this.prevPos = new Float32Array(this.nodeCount * 3);
     this.vel = new Float32Array(this.nodeCount * 3);
     this.gravMass = new Float32Array(this.nodeCount);
@@ -336,13 +338,14 @@ export class SailClothSim {
     fabricMass[iHead] += this.kind === 'spinnaker' ? 0.14 : 0.38;
 
     const minGravMass = this.kind === 'spinnaker' ? 0.012 : 0.048;
-    const minInertMass = this.kind === 'spinnaker' ? 0.028 : 0.056;
+    const minInertMass = this.kind === 'spinnaker' ? 0.038 : 0.088;
     for (let i = 0; i < this.nodeCount; i++) {
       const gm = Math.max(minGravMass, fabricMass[i]);
       const im = Math.max(minInertMass, gm + nodeArea[i] * rhoAirEntrain);
       this.gravMass[i] = gm;
       this.invMass[i] = 1.0 / im;
     }
+    this.renderPos.set(this.pos);
 
     // Build anisotropic membrane constraints from exact restPos distances!
     const dist = (i: number, j: number): number => {
@@ -597,6 +600,7 @@ export class SailClothSim {
     this.oscEnergy.fill(0);
     this.cavityCpField.fill(0);
     this.cavityTargetCp.fill(0);
+    this.renderPos.set(this.pos);
   }
 
   /**
@@ -938,12 +942,13 @@ export class SailClothSim {
       }
     }
 
-    // 3f. Curvature-preserving thin-shell laminate fairing (Taubin lambda/mu) for stiff Main & Genoa!
-    // Eliminates discrete triangle-grid diagonal creases while preserving exact macro camber depth,
-    // draft position, twist, and roach — and automatically fades out where cloth is actively luffing
-    // or where halyard/cunningham is slack so genuine luff wrinkles & flogging stay crisp!
+    // 3f. Output-only curvature-preserving thin-shell laminate fairing (Taubin lambda/mu) for stiff Main & Genoa!
+    // Writes STRICTLY to `renderPos` (never mutating XPBD `pos`!), eliminating any Taubin-vs-XPBD
+    // velocity feedback buzz/shroud-popping while preserving silky-smooth laminate visuals!
     if (this.kind !== 'spinnaker') {
       this.fairLaminateSurface(pinMap);
+    } else {
+      this.renderPos.set(this.pos);
     }
 
     // 4. Update cached corner positions
@@ -960,11 +965,12 @@ export class SailClothSim {
    * Removes high-frequency XPBD mesh wrinkles without flattening real aerodynamic camber depth!
    */
   private fairLaminateSurface(pinMap: Map<number, PinConstraint>): void {
-    const tmp = new Float32Array(this.pos.length);
+    this.renderPos.set(this.pos);
+    const tmp = new Float32Array(this.renderPos.length);
     const slackLuffAmt = clamp((this.luffTapeScale - 1.008) / 0.03, 0, 1);
 
     const taubinPass = (factor: number) => {
-      tmp.set(this.pos);
+      tmp.set(this.renderPos);
       for (let iv = 0; iv < this.rows; iv++) {
         const v = iv / this.segV;
         for (let iu = 0; iu < this.cols; iu++) {
@@ -1012,14 +1018,14 @@ export class SailClothSim {
           }
 
           if (wSum > 0) {
-            this.pos[i3] = tmp[i3] + (ax - tmp[i3]) * f;
-            this.pos[i3 + 1] = tmp[i3 + 1] + (ay - tmp[i3 + 1]) * f;
-            this.pos[i3 + 2] = tmp[i3 + 2] + (az - tmp[i3 + 2]) * f;
+            this.renderPos[i3] = tmp[i3] + (ax - tmp[i3]) * f;
+            this.renderPos[i3 + 1] = tmp[i3 + 1] + (ay - tmp[i3 + 1]) * f;
+            this.renderPos[i3 + 2] = tmp[i3 + 2] + (az - tmp[i3 + 2]) * f;
           }
 
-          // Re-enforce rig/shroud/boom collision immediately if active
+          // Re-enforce rig/shroud/boom collision immediately on renderPos if active
           if (this.resolveCollision) {
-            this.resolveCollision(this.pos, i3, iu, iv, u, v);
+            this.resolveCollision(this.renderPos, i3, iu, iv, u, v);
           }
         }
       }
@@ -1120,8 +1126,8 @@ export class SailClothSim {
         const tailZ = tz - this.pos[iPre + 2];
         const tailLen = Math.max(0.05, Math.hypot(tailX, tailZ));
         const hookDot = -(tailX * nx + tailZ * nz) / tailLen;
-        // Normal cambered airfoil exit slope is ~0.28..0.34; only windward leech hooking exceeds 0.37!
-        stripLeechHook[iv] = clamp(hookDot - 0.37, 0, 1);
+        // Normal cambered airfoil exit slope is ~0.28..0.33; windward leech hooking exceeds 0.345!
+        stripLeechHook[iv] = clamp(hookDot - 0.345, 0, 1);
       }
     }
 
@@ -1608,11 +1614,13 @@ export class SailClothSim {
           : relSpd;
       const spinAttachDamp =
         this.kind === 'spinnaker'
-          ? clamp(Math.max(smoothAttach, triCavCp * 1.65), 0.08, 1.0)
+          ? clamp(Math.max(smoothAttach, triCavCp * 1.65), 0.10, 1.0)
           : 1.0;
-      const minLinearSpd = this.kind === 'spinnaker' ? lerp(0.18, 0.95, spinAttachDamp) : 2.4;
+      // Attached/flying spinnakers get solid linear aerodynamic damping (min 1.15 -> zero bobbling!),
+      // while collapsing/deflated kites drop to 0.24 + quadratic drag so real gravity drops them briskly!
+      const minLinearSpd = this.kind === 'spinnaker' ? lerp(0.24, 1.02, spinAttachDamp) : 2.6;
       const linAeroDamp = Math.max(minLinearSpd, dampSpd * effDampGain * spinAttachDamp);
-      const quadBluffDamp = Math.abs(clothVn) * (this.kind === 'spinnaker' ? 0.65 : 0.85);
+      const quadBluffDamp = Math.abs(clothVn) * (this.kind === 'spinnaker' ? 0.68 : 0.85);
       const dampForce =
         -clothVn * area * AIR_DENSITY * (linAeroDamp + quadBluffDamp) * headCalm;
       const normalForceMag = totalPressurePa * area * this.config.aeroLoadScale + dampForce;
@@ -1635,8 +1643,8 @@ export class SailClothSim {
       // Pressurized concave canopy generates upward lift across BOTH exposed and cross-pressurized halves!
       if (this.kind === 'spinnaker' && normalForceMag > 0 && triCavCp > 0.08 && nonLuffAttach > 0.02) {
         const effAirSpd = Math.max(relSpd, Math.sqrt(freeSpdSq) * clamp(triCavCp * 1.9, 0, 0.95));
-        const breezeLiftRamp = clamp((effAirSpd - 0.98) / 1.18, 0.14, 1.0);
-        const upLiftGain = (0.49 + 0.25 * vMid) * clamp((triCavCp - 0.08) / 0.25, 0, 1) * breezeLiftRamp * nonLuffAttach;
+        const breezeLiftRamp = clamp((effAirSpd - 0.90) / 1.10, 0.16, 1.0);
+        const upLiftGain = (0.58 + 0.25 * vMid) * clamp((triCavCp - 0.08) / 0.25, 0, 1) * breezeLiftRamp * nonLuffAttach;
         fy += normalForceMag * upLiftGain;
       }
 
