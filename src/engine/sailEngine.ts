@@ -258,6 +258,10 @@ export class SailPhysicsEngine {
       spinOpenFrac: clamp(1 - phys.spinnaker.snufferSock, 0, 1),
       spinClewLocal: phys.spinnaker.active ? this.telemetry.spinClew : phys.spinnaker.clewLocal,
       spinSheet: state.spinnaker.spinSheet,
+      gsActive: phys.staysail.active,
+      gsClewLocal: phys.staysail.active ? this.telemetry.staysailClew : phys.staysail.clewLocal,
+      gsSheet: state.staysail.gsSheet,
+      gsLead: state.staysail.gsLead,
     });
 
     // --- 1. MAINSAIL CLOTH SIMULATION ---
@@ -380,9 +384,10 @@ export class SailPhysicsEngine {
           : 0.0;
     this.mainSim.leechTapeScale = vangLeechScale + leechLineDelta;
 
-    // - Halyard + Cunningham: slack leaves loose vertical luff tape -> horizontal luff wrinkles!
+    // - Halyard + Cunningham: slack leaves loose vertical luff tape -> horizontal luff wrinkles & draft aft!
     const luffTension = clamp(state.main.mainHalyard * 0.62 + state.main.mainCunningham * 0.42, 0, 1.05);
     this.mainSim.luffTapeScale = lerp(1.036, 0.988, clamp(luffTension, 0, 1));
+    this.mainSim.targetDraftPos = m.draftPos;
 
     // - Outhaul: tensions lower foot tape cleanly (eased = full foot, tight = flat lower third!)
     this.mainSim.footTapeScale = lerp(1.045, 0.985, state.main.outhaul);
@@ -406,8 +411,9 @@ export class SailPhysicsEngine {
     }
 
     // Pin rigid aluminum racing headboard plate along the entire top row (iv = MAIN_SIM_V)
+    const refFoot = BOAT_DIMS.boomLength * 0.94 * m.footScale;
     const headPt = getMastPoint(rig, activeMaxT);
-    const headChord = Math.max(0.28, baseFootHoriz * 0.16);
+    const headChord = Math.max(0.28, refFoot * 0.16);
     const headYaw = m.boomAngleRad + lee * m.twistRad;
     const headDx = Math.sin(headYaw);
     const headDz = Math.cos(headYaw);
@@ -432,8 +438,8 @@ export class SailPhysicsEngine {
     });
 
     // Smooth, continuous battened laminate structural twist envelope across EVERY leech row!
-    // Replacing discrete 3-point pins with a continuous spline guide eliminates sawtooth leech notches
-    // while preserving full XPBD camber, backstay flattening, leech hook, luff wrinkles, and luffing!
+    // Outhaul affects ONLY the lower third (blending baseFootHoriz -> fixed cut refFoot above v=0.4)
+    // so tightening outhaul flattens the lower third sharply while leaving the upper mainsail untouched!
     const tethers: RopeTether[] = [];
     const maxLeechSpan = Math.hypot(clewPos.x - headPt[0], clewPos.y - headPt[1], clewPos.z - headPt[2]);
     const baseLeechWeight = lerp(0.08, 0.28, clamp(leechDownStrength, 0, 1));
@@ -453,10 +459,13 @@ export class SailPhysicsEngine {
       const mastT = lerp(BOAT_DIMS.gooseneckT, activeMaxT, vFrac);
       const luff = getMastPoint(rig, mastT);
       const roach = 0.56 * m.roachScale * Math.sin(Math.PI * Math.pow(vFrac, 0.78));
-      const chord = Math.max(0.28, baseFootHoriz * (1 - 0.84 * Math.pow(vFrac, 1.32)) + roach);
+      // Outhaul chord shift decays smoothly into the lower ~40% of the sail!
+      const outhaulDecay = Math.pow(clamp(vFrac / 0.45, 0, 1), 0.75);
+      const rowFootBase = lerp(baseFootHoriz, refFoot, outhaulDecay);
+      const chord = Math.max(0.28, rowFootBase * (1 - 0.84 * Math.pow(vFrac, 1.32)) + roach);
       const targetYaw = m.boomAngleRad + lee * m.twistRad * Math.pow(vFrac, 1.15);
-      // Leech line hook offsets the trailing edge to windward smoothly!
-      const hookOffset = -lee * m.leechHook * chord * Math.sin(Math.PI * vFrac);
+      // Leech line hook curls the trailing edge to windward smoothly when over-pulled (>0.60)!
+      const hookOffset = -lee * m.leechHook * 1.65 * chord * Math.sin(Math.PI * vFrac);
       const gx = luff[0] + Math.sin(targetYaw) * chord + hookOffset;
       const gy = luff[1] + boomTopOffset * (1 - vFrac) + boomRise * (1 - vFrac);
       const gz = luff[2] + Math.cos(targetYaw) * chord;
@@ -466,7 +475,7 @@ export class SailPhysicsEngine {
         x: gx,
         y: gy,
         z: gz,
-        weight: baseLeechWeight * env,
+        weight: (baseLeechWeight + (m.leechHook > 0.02 ? 0.24 : 0)) * env,
       });
     }
 
@@ -552,9 +561,10 @@ export class SailPhysicsEngine {
       needWarmup = true;
     }
 
-    // Halyard + Cunningham control luff tape tension; Jib Car fore/aft directly shifts leech vs foot tension!
+    // Halyard + Cunningham control luff tape tension & draft apex; Jib Car shifts leech vs foot tension!
     const luffTension = clamp(state.genoa.jibHalyard * 0.68 + state.genoa.jibCunningham * 0.38, 0, 1.05);
     this.genoaSim.luffTapeScale = lerp(1.05, 0.982, clamp(luffTension, 0, 1));
+    this.genoaSim.targetDraftPos = g.draftPos;
     // Car forward (1) tensions leech & eases foot; car aft (0) tensions foot & opens leech!
     this.genoaSim.leechTapeScale = lerp(1.032, 0.968, state.genoa.jibCar);
     this.genoaSim.footTapeScale = lerp(0.975, 1.038, state.genoa.jibCar);
@@ -1052,6 +1062,7 @@ export class SailPhysicsEngine {
     }
 
     this.staysailSim.luffTapeScale = lerp(1.04, 0.985, state.staysail.gsHalyard);
+    this.staysailSim.targetDraftPos = gs.draftPos;
     this.staysailSim.leechTapeScale = lerp(1.03, 0.97, state.staysail.gsLead);
     this.staysailSim.footTapeScale = lerp(0.978, 1.032, state.staysail.gsLead);
 

@@ -127,6 +127,8 @@ export class SailClothSim {
   leechTapeScale = 1.0;
   luffTapeScale = 1.0;
   footTapeScale = 1.0;
+  /** Target chordwise draft apex (0.32..0.56) driven by halyard/cunningham luff tension on Main, Genoa & GS */
+  targetDraftPos = 0.41;
   /** Optional mid-sail horizontal flattening scale from mast bend (fractional backstay!) */
   midChordFlatten = 0.0;
   /** Optional snuffer sock lower mouth v-coordinate (triangles above this are inside the sock -> zero wind pressure) */
@@ -569,17 +571,42 @@ export class SailClothSim {
     const invSubDt2 = invSubDt * invSubDt;
 
     // 1. Update dynamic rest lengths for control lines (leech line, halyard/cunningham, outhaul, mast bend)
+    // On stiff sails (Main/Genoa/GS), luff tension (halyard + cunningham) physically shifts excess cloth
+    // camber forward or aft along the chord (moving measured XPBD draftPosPct between ~37% and ~50%)!
+    const draftShift = this.kind !== 'spinnaker' ? clamp(0.41 - this.targetDraftPos, -0.14, 0.10) : 0;
     for (let c = 0; c < this.constraints.length; c++) {
       const con = this.constraints[c];
       if (con.tag === 1) con.rest = con.baseRest * this.leechTapeScale;
       else if (con.tag === 2) con.rest = con.baseRest * this.luffTapeScale;
       else if (con.tag === 3) con.rest = con.baseRest * this.footTapeScale;
-      else if ((con.tag === 5 || con.tag === 4) && this.midChordFlatten > 0.001) {
-        // Mast bend flattens ONLY horizontal chordwise weft/LRA/battens uniformly across rows (no vertical warp distortion!)
+      else if (con.tag === 5 || con.tag === 4) {
         const iv = (con.i / this.cols) | 0;
         const vFrac = iv / this.segV;
-        const bendEnv = Math.sin(Math.PI * vFrac);
-        con.rest = con.baseRest * (1 - this.midChordFlatten * bendEnv);
+        let mult = 1.0;
+        if (this.midChordFlatten > 0.001) {
+          // Mast bend flattens ONLY horizontal chordwise weft/LRA/battens uniformly across rows
+          const bendEnv = Math.sin(Math.PI * vFrac);
+          mult *= 1 - this.midChordFlatten * bendEnv;
+        }
+        // Anisotropic luff-vs-aft camber redistribution from halyard/cunningham tension:
+        // Pulling cunningham/halyard tightens luff fibers & shifts the camber peak smoothly forward (~38%);
+        // easing lets the draft blow aft (~50%) while conserving total chord length!
+        if (Math.abs(draftShift) > 0.004 && con.tag === 5) {
+          const iuI = con.i % this.cols;
+          const iuJ = con.j % this.cols;
+          if (Math.abs(iuJ - iuI) === 1) {
+            const uMidEdge = (iuI + iuJ) / (2 * this.segU);
+            const chordBias = Math.cos(Math.PI * clamp(uMidEdge, 0, 1)); // +1 near luff, -1 near leech
+            mult *= 1 + draftShift * 0.36 * chordBias;
+          } else if (iuI === 0 && iuJ >= 2 && iuJ < this.segU) {
+            // Matching LRA arc-length redistribution so inextensible laminate LRA allows smooth draft shift!
+            const uNode = iuJ / this.segU;
+            const fwdBell = Math.sin(Math.PI * clamp(uNode / 0.65, 0, 1)) * (uNode < 0.65 ? 1 : 0);
+            const aftBell = Math.sin(Math.PI * clamp((uNode - 0.35) / 0.65, 0, 1)) * (uNode > 0.35 ? 1 : 0);
+            mult *= 1 + draftShift * (0.14 * fwdBell - 0.06 * aftBell);
+          }
+        }
+        con.rest = con.baseRest * mult;
       } else {
         con.rest = con.baseRest;
       }
@@ -983,7 +1010,8 @@ export class SailClothSim {
         const tailZ = tz - this.pos[iPre + 2];
         const tailLen = Math.max(0.05, Math.hypot(tailX, tailZ));
         const hookDot = -(tailX * nx + tailZ * nz) / tailLen;
-        stripLeechHook[iv] = clamp(hookDot - 0.16, 0, 1);
+        // Normal cambered airfoil exit slope is ~0.28..0.34; only windward leech hooking exceeds 0.37!
+        stripLeechHook[iv] = clamp(hookDot - 0.37, 0, 1);
       }
     }
 
@@ -1136,11 +1164,13 @@ export class SailClothSim {
       let flowState: number; // +1 attached, 0 stalled, -1 luffing/curl, -2 shadow
 
       // Real Birnbaum / Glauert chordwise pressure distribution:
-      // Stronger forward suction peak on Main & Genoa keeps draft crisp around 38-44%!
+      // Peak pressure shifts forward (~36%) when halyard/cunningham tension is high and slides aft (~52%) when slack!
+      const pTarget = clamp(this.targetDraftPos, 0.30, 0.56);
+      const suctionExp = Math.log(0.5) / Math.log(pTarget);
       const airfoilSuction =
         this.kind === 'spinnaker'
           ? 0.72 + 0.56 * Math.sin(Math.PI * clamp(uMid, 0.02, 0.98))
-          : 0.42 + 1.05 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), 0.58));
+          : 0.34 + 1.18 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), suctionExp));
 
       const luffThresholdDeg = this.kind === 'spinnaker' ? 6.5 : 3.5;
       const stallThresholdDeg = this.kind === 'spinnaker' ? 58 : 28;
@@ -1391,6 +1421,7 @@ export class SailClothSim {
 
       let maxCamber = 0;
       let maxDraftU = 0.40;
+      let maxIdx = 0;
       const points: [number, number][] = [];
 
       for (let iu = 0; iu <= this.segU; iu++) {
@@ -1403,6 +1434,20 @@ export class SailClothSim {
         if (camber > maxCamber) {
           maxCamber = camber;
           maxDraftU = projU;
+          maxIdx = iu;
+        }
+      }
+
+      // Continuous sub-grid parabolic (3-point VSPARS spline) vertex interpolation around max camber node
+      if (maxIdx > 0 && maxIdx < this.segU && maxCamber > 0.01) {
+        const [u0, y0] = points[maxIdx - 1];
+        const [u1, y1] = points[maxIdx];
+        const [u2, y2] = points[maxIdx + 1];
+        const denom = y0 - 2 * y1 + y2;
+        if (denom < -1e-5) {
+          const delta = clamp(0.5 * (y0 - y2) / denom, -0.5, 0.5);
+          maxDraftU = delta >= 0 ? lerp(u1, u2, delta) : lerp(u1, u0, -delta);
+          maxCamber = Math.max(maxCamber, y1 - 0.25 * (y0 - y2) * delta);
         }
       }
 

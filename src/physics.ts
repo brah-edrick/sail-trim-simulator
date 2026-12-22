@@ -781,17 +781,20 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   }
   const totalEfficiency = weightSum > 0 ? clamp(effSum / weightSum, 0.05, 1) : 0;
 
-  // Reefing/furling scales total driving power smoothly; GS adds a real reaching speed boost (TWA 55..138°)!
+  // Reefing/furling scales total driving power smoothly;
+  // GS adds a real reaching speed boost (TWA 52..142°) ONLY once apparent wind exceeds ~7.5 kt
+  // (below ~7 kt, real-world GS chokes the slot & adds drag instead of speed!).
   const totalCanvasFactor = clamp(
-    mainAreaMult * 0.58 + genoaAreaMult * 0.48 + spinAreaMult * 0.65 + gsAreaMult * 0.32,
+    mainAreaMult * 0.58 + genoaAreaMult * 0.48 + spinAreaMult * 0.65 + (awPrelim.aws >= 7.5 ? gsAreaMult * 0.32 : 0),
     0.05,
     1.28
   );
+  const gsWindViable = clamp((awPrelim.aws - 7.2) / 3.2, 0, 1);
   const gsSpeedBoost =
     staysail.active
       ? absTwaDeg >= 52 && absTwaDeg <= 142
-        ? 1 + 0.065 * staysail.efficiency
-        : 0.97
+        ? lerp(0.965, 1 + 0.068 * staysail.efficiency, gsWindViable)
+        : 0.96
       : 1.0;
   const heavyAirReefBonus = tws > 20 ? clamp(1 + (tws - 20) * 0.025 * (state.mainReef > 0 ? 1 : -0.4), 0.85, 1.15) : 1;
   const speedEffMultiplier =
@@ -1733,7 +1736,7 @@ function solveStaysail(
 
   const windFactor = clamp((aws - 6) / 22, 0, 1);
   const camberDepth = clamp(0.115 - gs.gsHalyard * 0.025 + (1 - gs.gsLead) * 0.015, 0.075, 0.165);
-  const draftPos = clamp(0.44 - gs.gsHalyard * 0.07 + windFactor * 0.03, 0.34, 0.52);
+  const draftPos = clamp(0.51 - gs.gsHalyard * 0.16 + windFactor * 0.03, 0.33, 0.53);
   const twistDeg = clamp(lerp(22, 6, gs.gsSheet) + (0.5 - gs.gsLead) * 14, 3, 28);
   const twistRad = degToRad(twistDeg);
 
@@ -1932,6 +1935,9 @@ function buildDiagnostics(
     if (absTwaDeg > 148) {
       status = 'warning';
       summary = 'Deep run — drop GS so it doesn’t choke downwind flow';
+    } else if (state.twsKnots < 7.5 && absAwaDeg > 45) {
+      status = 'warning';
+      summary = 'Light air (<7.5 kt) — drop GS to avoid choking slot';
     } else if (staysail.luffingAmount > 0.35) {
       status = 'alert';
       summary = 'GS luffing — trim GS sheet or move lead forward';

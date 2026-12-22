@@ -37,6 +37,12 @@ export interface WindFieldContext {
   spinClewX: number;
   spinClewZ: number;
   spinSheetTightness: number;  // 0..1
+  // Genoa Staysail (GS) inner-slot interaction onto lower mainsail!
+  gsActive: boolean;
+  gsClewX: number;
+  gsClewZ: number;
+  gsSheetTightness: number;    // 0..1
+  gsLead: number;              // 0..1 (fwd = closes leech -> more lower-main backwind if over-trimmed)
 }
 
 export interface LocalWindSample {
@@ -71,6 +77,10 @@ export function buildWindFieldContext(params: {
   spinOpenFrac: number;
   spinClewLocal: [number, number, number];
   spinSheet: number;
+  gsActive?: boolean;
+  gsClewLocal?: [number, number, number];
+  gsSheet?: number;
+  gsLead?: number;
 }): WindFieldContext {
   const tackSign: 1 | -1 = params.signedTwaDeg >= 0 ? 1 : -1;
   return {
@@ -99,6 +109,11 @@ export function buildWindFieldContext(params: {
     spinClewX: params.spinClewLocal[0],
     spinClewZ: params.spinClewLocal[2],
     spinSheetTightness: params.spinSheet,
+    gsActive: params.gsActive ?? false,
+    gsClewX: params.gsClewLocal ? params.gsClewLocal[0] : 0,
+    gsClewZ: params.gsClewLocal ? params.gsClewLocal[2] : 0,
+    gsSheetTightness: params.gsSheet ?? 0.5,
+    gsLead: params.gsLead ?? 0.5,
   };
 }
 
@@ -273,6 +288,31 @@ export function sampleLocalWind(
         vz = nvz;
         backwindFactor = clamp(choke * prox, 0, 1);
       }
+    }
+  }
+
+  // 3b. Genoa Staysail (GS) inner-slot deflection onto the lower 75% of the Mainsail luff!
+  // Over-sheeting the GS or sliding the GS lead too far forward directs exhaust straight into
+  // the leeward side of the lower mainsail -> classic GS backwinding!
+  if (sailKind === 'main' && ctx.gsActive && ctx.absTwaDeg < 138 && y < ctx.mainTopY * 0.78) {
+    const forwardMask = clamp(1 - (z - BOAT_DIMS.mastBaseZ) / 2.6, 0, 1);
+    const idealGsSheet = clamp(0.86 - ((ctx.absTwaDeg - 45) / 95) * 0.62, 0.20, 0.86);
+    const gsChoke = clamp(
+      (ctx.gsSheetTightness - (idealGsSheet + 0.08)) * 3.8 + Math.max(0, ctx.gsLead - 0.65) * 1.4,
+      0,
+      1.2
+    );
+    if (forwardMask > 0.02 && gsChoke > 0.04) {
+      const slotGap = Math.max(0, Math.abs(ctx.gsClewX) - Math.abs(x));
+      const prox = clamp(1.35 - slotGap / 2.2, 0.25, 1.0) * forwardMask;
+      const deflectRad = -ctx.tackSign * degToRad(gsChoke * 16.0) * prox;
+      const cosD = Math.cos(deflectRad);
+      const sinD = Math.sin(deflectRad);
+      const nvx = vx * cosD - vz * sinD;
+      const nvz = vx * sinD + vz * cosD;
+      vx = nvx;
+      vz = nvz;
+      backwindFactor = Math.max(backwindFactor, clamp(gsChoke * prox, 0, 1));
     }
   }
 
