@@ -772,13 +772,23 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   }
 
   if (spinnaker.active && spinOpenFrac > 0.04) {
-    // High-CE masthead spinnaker generates drastic sideways heeling force when reaching (AWA 45-85°),
-    // then swings almost straight forward (minimal steady heel) on a dead run (AWA 135-180°)!
-    const spinLat =
+    // Compute the ACTUAL 3D spinnaker force vector perpendicular to its foot chord (tack -> clew)!
+    // - Pole forward (tack near bow, clew aft): force points strongly sideways (uz ~ +0.85) -> HEAVY heel!
+    // - Pole squared aft (tack & clew athwartships): force rotates straight forward (uz -> 0 or negative) -> MUCH LESS heel!
+    const chX = spinnaker.clewLocal[0] - spinnaker.tackLocal[0];
+    const chZ = spinnaker.clewLocal[2] - spinnaker.tackLocal[2];
+    const chLen = Math.max(0.5, Math.hypot(chX, chZ));
+    // Outward force normal X = leewardSign * (chZ / chLen); leeward heeling component = (chZ / chLen)!
+    const chordLat = clamp(chZ / chLen, -0.35, 0.98);
+    // Blend geometric chord normal with AWA projection so both pole angle & wind angle drive lateral force accurately
+    const awaLat =
       awFinal.absAwaDeg < 115
         ? clamp(Math.cos(degToRad(clamp(awFinal.absAwaDeg - 18, 0, 88))), 0.12, 0.96)
-        : lerp(0.14, 0.04, clamp((awFinal.absAwaDeg - 115) / 65, 0, 1));
-    const spinAreaCE = (rig.kiteHoist === 'masthead' ? 0.95 : 0.76) * spinAreaMult;
+        : lerp(0.14, 0.02, clamp((awFinal.absAwaDeg - 115) / 65, 0, 1));
+    // Pole-mounted kites respond directly to pole squaring; bowsprit asym responds to tack/sheet chord rotation
+    const poleFactor = spinnaker.type === 'sym' || spinnaker.type === 'asym_pole' ? 0.72 : 0.45;
+    const spinLat = lerp(awaLat, chordLat, poleFactor);
+    const spinAreaCE = (rig.kiteHoist === 'masthead' ? 0.96 : 0.76) * spinAreaMult;
     const spinPower =
       (0.32 + 0.68 * spinnaker.fullness) *
       (1 - spinnaker.collapseAmount * 0.65) *
@@ -787,17 +797,19 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   }
 
   // Wind pressure scales with AWS^1.75; keel righting moment rises nonlinearly past ~24°
+  // Preserves sign so heavily over-squared running kites or wing-on-wing can gently roll to windward!
+  const heelSign = totalHeelMoment >= 0 ? 1 : -1;
   const rawHeelLinear =
     Math.pow(awFinal.aws / 15.2, 1.75) *
     15.4 *
-    Math.max(0, totalHeelMoment) *
+    Math.abs(totalHeelMoment) *
     inIronsFactor *
     (0.92 + 0.08 * Math.sin(awaRad));
-  const clampedHeelDeg =
+  const clampedHeelMag =
     rawHeelLinear <= 24 ? rawHeelLinear : 24 + 10 * Math.tanh((rawHeelLinear - 24) / 14);
   const spinRollRad = spinnaker.active ? degToRad(spinnaker.rollOscillation * 3.8) : 0;
 
-  const heelRad = tackSign * degToRad(clamp(clampedHeelDeg, 0, 34)) + spinRollRad;
+  const heelRad = tackSign * heelSign * degToRad(clamp(clampedHeelMag, 0, 34)) + spinRollRad;
   const pitchRad =
     Math.sin(timeSec * 1.45) * degToRad(0.72) * clamp(tws / 18, 0.3, 1.3) -
     degToRad(spinnaker.active ? 0.55 : 0);
@@ -1310,10 +1322,12 @@ function solveSpinnaker(
   const tackEaseLen = (1 - sp.spinTackLine) * 1.75;
 
   if (spinType === 'asym') {
+    // When tack line is all the way in (1.0), tack sits RIGHT ON the bowsprit tip / stemhead!
     // Easing tack line lifts tack and allows luff to project forward & slightly to windward!
+    const easeFactor = clamp(1 - sp.spinTackLine, 0, 1);
     tackLocal = [
-      tackAnchorLocal[0] + tackSign * tackEaseLen * 0.36 + leewardSign * (1 - sp.spinSheet) * 0.16,
-      tackAnchorLocal[1] + 0.14 + tackEaseLen * 0.82,
+      tackAnchorLocal[0] + tackSign * tackEaseLen * 0.36 + leewardSign * (1 - sp.spinSheet) * 0.16 * easeFactor,
+      tackAnchorLocal[1] + 0.04 + tackEaseLen * 0.84,
       tackAnchorLocal[2] - tackEaseLen * 0.30,
     ];
   } else if (spinType === 'sym') {
@@ -1328,11 +1342,12 @@ function solveSpinnaker(
       tackLocal = [rig.poleTipLocal[0], rig.poleTipLocal[1], rig.poleTipLocal[2]];
     }
   } else if (spinType === 'asym_pole') {
-    // Asym-on-Pole: tack essentially touches the pole jaws (only a short 6..36cm gap line!)
-    const gapLen = 0.06 + (1 - sp.spinTackLine) * 0.30;
+    // Asym-on-Pole: when tack line is all the way in (1.0), tack sits RIGHT ON the pole tip jaws;
+    // easing adds a small gap line (up to ~26cm)!
+    const gapLen = (1 - sp.spinTackLine) * 0.26;
     tackLocal = [
       rig.poleTipLocal[0],
-      rig.poleTipLocal[1] + gapLen * 0.88,
+      rig.poleTipLocal[1] + 0.03 + gapLen * 0.88,
       rig.poleTipLocal[2] - gapLen * 0.32,
     ];
   } else {

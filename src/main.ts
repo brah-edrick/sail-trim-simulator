@@ -245,6 +245,11 @@ function animate() {
   // 4. Step real-time XPBD anisotropic cloth + 3D aerodynamic pressure engine!
   const liveTelemetry = sailEngine.step(dt, state, phys, boat, elapsed);
 
+  // 4b. Feed real integrated 3D sail force-vector roll moment into boat heel!
+  // Squaring the pole aft, easing sheets, luffing, or wake-collapsing directly changes the 3D force vector & hull roll!
+  phys.heelRad = phys.heelRad * 0.55 + liveTelemetry.aeroRollRad * 0.45;
+  boat.hullGroup.rotation.z = phys.heelRad;
+
   // 5. Sync 3D sail meshes, control lines (to real simulated cloth corners!), physics telltales, and ocean/wind ring
   sails.update(state, phys, sailEngine, boat);
   controlLines.update(state, phys, sailEngine, boat, elapsed);

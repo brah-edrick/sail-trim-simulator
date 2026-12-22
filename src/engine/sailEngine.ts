@@ -48,9 +48,10 @@ export interface LiveSailTelemetry {
   genoaLeechTelltales: number[];
   spinLuffTelltales: number[];
   spinLeechTelltales: number[];
-  /** Physics-derived real boat speed & heel feedback */
+  /** Physics-derived real boat speed & signed 3D aerodynamic roll angle */
   aeroEfficiency: number;
   aeroHeelDeg: number;
+  aeroRollRad: number;
 }
 
 export const MAIN_SIM_U = 16;
@@ -81,8 +82,8 @@ export class SailPhysicsEngine {
   private lastSpinCutKey = '';
   private lastTackSign: 1 | -1 = 1;
 
-  // Dynamic boom pitch responds organically to mainsheet/vang vs cloth upward lift
-  private smoothedBoomLift = 0;
+  // Smoothed 3D aerodynamic roll angle (models hull roll inertia responding to real 3D sail force vectors!)
+  private smoothedAeroRollRad = 0;
 
   readonly telemetry: LiveSailTelemetry;
 
@@ -165,6 +166,7 @@ export class SailPhysicsEngine {
       spinLeechTelltales: [1, 1, 1],
       aeroEfficiency: 0.9,
       aeroHeelDeg: 14,
+      aeroRollRad: 0,
     };
   }
 
@@ -819,29 +821,51 @@ export class SailPhysicsEngine {
         });
       }
     } else if (sp.type === 'asym_pole') {
-      // Asym-on-Pole: tack essentially touches the pole jaws (tight ~3..26cm gap line!)
+      // Asym-on-Pole: all the way in (>= 0.94) -> tack sits directly ON the pole tip jaws!
+      // Easing lets out a short controlled gap line (up to ~26cm).
       const anchor = rig.poleTipLocal;
-      const gapRopeLen = 0.03 + (1 - state.spinnaker.spinTackLine) * 0.24;
-      tethers.push({
-        nodeIndex: tackIdx,
-        ax: anchor[0],
-        ay: anchor[1],
-        az: anchor[2],
-        maxLength: gapRopeLen,
-        compliance: 0.00002,
-      });
+      if (state.spinnaker.spinTackLine >= 0.94) {
+        pins.push({
+          nodeIndex: tackIdx,
+          x: anchor[0],
+          y: anchor[1] + 0.03,
+          z: anchor[2],
+          weight: 1.0,
+        });
+      } else {
+        const gapRopeLen = 0.03 + (0.94 - state.spinnaker.spinTackLine) * 0.28;
+        tethers.push({
+          nodeIndex: tackIdx,
+          ax: anchor[0],
+          ay: anchor[1],
+          az: anchor[2],
+          maxLength: gapRopeLen,
+          compliance: 0.00002,
+        });
+      }
     } else {
-      // Asym on Bowsprit/Stemhead: REAL TACK LINE ROPE TETHER!
+      // Asym on Bowsprit or Stemhead: all the way in (>= 0.94) -> tack sits directly ON the bowsprit/bow!
+      // Easing lets the tack rise and project forward/windward on the tack line!
       const anchor = sp.tackAnchorLocal;
-      const tackRopeLen = 0.16 + (1 - state.spinnaker.spinTackLine) * 1.95;
-      tethers.push({
-        nodeIndex: tackIdx,
-        ax: anchor[0],
-        ay: anchor[1],
-        az: anchor[2],
-        maxLength: tackRopeLen,
-        compliance: 0.00025,
-      });
+      if (state.spinnaker.spinTackLine >= 0.94) {
+        pins.push({
+          nodeIndex: tackIdx,
+          x: anchor[0],
+          y: anchor[1] + 0.04,
+          z: anchor[2],
+          weight: 1.0,
+        });
+      } else {
+        const tackRopeLen = 0.04 + (0.94 - state.spinnaker.spinTackLine) * 2.05;
+        tethers.push({
+          nodeIndex: tackIdx,
+          ax: anchor[0],
+          ay: anchor[1],
+          az: anchor[2],
+          maxLength: tackRopeLen,
+          compliance: 0.00004,
+        });
+      }
     }
 
     // 3. Clew corner (iu = SPIN_SIM_U, iv = 0): REAL SPINNAKER SHEET ROPE TETHER to Sheet Lead / Twing Block!
@@ -988,30 +1012,39 @@ export class SailPhysicsEngine {
       );
     }
 
-    // 3. Aggregate real aerodynamic efficiency & heeling moment
+    // 3. Aggregate real 3D aerodynamic efficiency & SIGNED heeling moment from all simulated cloth forces!
+    // Divide by each sail's aeroLoadScale so Main (1.05), Genoa (1.05), and Spinnaker (2.15) contribute true physical N*m!
     let effSum = 0;
     let wSum = 0;
-    let totalHeelMom = 0;
+    let totalHeelMomNm = 0;
     if (phys.main.active) {
       effSum += this.mainSim.totals.avgEfficiency * 0.52;
       wSum += 0.52;
-      totalHeelMom += this.mainSim.totals.heelMomentNm;
+      totalHeelMomNm += this.mainSim.totals.heelMomentNm / 1.05;
     }
     if (phys.genoa.active && phys.genoa.furlScale > 0.08) {
       const gw = 0.48 * phys.genoa.furlScale;
       effSum += this.genoaSim.totals.avgEfficiency * gw;
       wSum += gw;
-      totalHeelMom += this.genoaSim.totals.heelMomentNm;
+      totalHeelMomNm += this.genoaSim.totals.heelMomentNm / 1.05;
     }
     if (phys.spinnaker.active && phys.spinnaker.snufferSock < 0.92) {
       const sw = 0.58 * (1 - phys.spinnaker.snufferSock);
       effSum += this.spinSim.totals.avgEfficiency * sw;
       wSum += sw;
-      totalHeelMom += this.spinSim.totals.heelMomentNm;
+      totalHeelMomNm += this.spinSim.totals.heelMomentNm / 2.15;
     }
     t.aeroEfficiency = wSum > 0 ? clamp(effSum / wSum, 0.08, 1.0) : 0;
-    // Righting moment stiffness for a ~5,800 kg 38-ft performance sloop (~62,000 N*m/rad)
-    const rawHeelRad = Math.asin(clamp(Math.abs(totalHeelMom) / 68000, 0, 0.54));
-    t.aeroHeelDeg = (rawHeelRad * 180) / Math.PI;
+
+    // Righting moment stiffness for a ~5,800 kg 38-ft keelboat (~74,000 N*m/rad, rising past 24°).
+    // Note sign: negative fx (port force on stbd tack) -> positive rotation.z (leeward heel to port)!
+    const signedRawRad = -totalHeelMomNm / 74000;
+    const absRad = Math.abs(signedRawRad);
+    const softRad = absRad <= 0.42 ? absRad : 0.42 + 0.18 * Math.tanh((absRad - 0.42) / 0.25);
+    const targetRollRad = Math.sign(signedRawRad) * clamp(softRad, 0, 0.58);
+    // Smooth hull roll inertia so dynamic force vector changes roll the boat organically without jitter
+    this.smoothedAeroRollRad += (targetRollRad - this.smoothedAeroRollRad) * 0.14;
+    t.aeroRollRad = this.smoothedAeroRollRad;
+    t.aeroHeelDeg = (this.smoothedAeroRollRad * 180) / Math.PI;
   }
 }
