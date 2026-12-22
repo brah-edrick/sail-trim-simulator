@@ -527,6 +527,33 @@ export class SailClothSim {
   }
 
   /**
+   * Reverses cloth columns (u <-> 1-u) in-place without moving any 3D vertex!
+   * Used on a Symmetrical spinnaker at the exact instant of a dip-pole gybe crossover so the
+   * old tack seamlessly becomes the new clew (and old clew becomes the new tack) while the kite
+   * stays floating continuously out in front of the forestay with ZERO twisting or foretriangle crossing!
+   */
+  flipHorizontalInPlace(): void {
+    const halfU = Math.floor(this.cols / 2);
+    for (let iv = 0; iv < this.rows; iv++) {
+      for (let iu = 0; iu < halfU; iu++) {
+        const iA = iv * this.cols + iu;
+        const iB = iv * this.cols + (this.segU - iu);
+        const a3 = iA * 3;
+        const b3 = iB * 3;
+        for (let k = 0; k < 3; k++) {
+          let tmp = this.pos[a3 + k]; this.pos[a3 + k] = this.pos[b3 + k]; this.pos[b3 + k] = tmp;
+          tmp = this.prevPos[a3 + k]; this.prevPos[a3 + k] = this.prevPos[b3 + k]; this.prevPos[b3 + k] = tmp;
+          tmp = this.vel[a3 + k]; this.vel[a3 + k] = this.vel[b3 + k]; this.vel[b3 + k] = tmp;
+          tmp = this.prevFrameVel[a3 + k]; this.prevFrameVel[a3 + k] = this.prevFrameVel[b3 + k]; this.prevFrameVel[b3 + k] = tmp;
+        }
+        const tmpO = this.oscEnergy[iA];
+        this.oscEnergy[iA] = this.oscEnergy[iB];
+        this.oscEnergy[iB] = tmpO;
+      }
+    }
+  }
+
+  /**
    * Advance the coupled aerodynamic + XPBD cloth simulation by `dt` seconds.
    */
   step(

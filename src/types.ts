@@ -307,6 +307,7 @@ export interface RigState {
   bowspritOut: number;       // 0 or 1
   bowspritTipLocal: [number, number, number];
   polePresent: boolean;
+  poleDetached: boolean;     // True when pole jaws are tripped off the sail during a Sym dip-pole gybe!
   poleYawRad: number;        // Signed angle from bow toward windward/aft
   polePitchRad: number;      // Outer end elevation angle
   poleInboardY: number;      // Pole car height on mast

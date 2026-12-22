@@ -412,16 +412,20 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
       spinWinchLee,
     ]);
 
+    // During a Sym dip-pole gybe when pole jaws are tripped off (poleDetached), the guy stays attached
+    // directly to the floating windward spinnaker corner (liveSpinTack) while the bare pole dips below!
+    const guyAttachPt = rig.poleDetached ? liveSpinTack : rig.poleTipLocal;
     emit('spinGuy', spinOn && isPoleSpin, [
-      rig.poleTipLocal,
+      guyAttachPt,
       phys.spinnaker.guyLeadLocal,
       spinSternWind,
       spinWinchWind,
     ]);
 
+    // On Asym-on-Pole, Tack Line runs from the bow/foredeck block -> THROUGH the pole tip jaws (meeting the guy!) -> short gap to tack!
     emit('spinTackLine', spinOn && hasTackLine, [
       [0, BOAT_DIMS.forestayDeckY + 0.05, BOAT_DIMS.forestayDeckZ + 0.65],
-      phys.spinnaker.tackAnchorLocal,
+      phys.spinnaker.type === 'asym_pole' ? rig.poleTipLocal : phys.spinnaker.tackAnchorLocal,
       liveSpinTack,
     ]);
 

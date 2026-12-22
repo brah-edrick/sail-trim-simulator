@@ -178,7 +178,18 @@ export class SailPhysicsEngine {
     boat: BoatSceneHandle,
     timeSec: number
   ): LiveSailTelemetry {
-    const tackChanged = phys.tackSign !== this.lastTackSign && !state.maneuver.active;
+    const rawTackFlipped = phys.tackSign !== this.lastTackSign;
+    const tackChanged = rawTackFlipped && !state.maneuver.active;
+    // During a Symmetrical dip-pole gybe, seamlessly swap tack <-> clew columns in-place at the 180° crossover
+    // so the kite stays floating smoothly ahead of the forestay without twisting through the foretriangle!
+    if (
+      rawTackFlipped &&
+      state.maneuver.active &&
+      state.maneuver.type === 'gybe' &&
+      phys.spinnaker.type === 'sym'
+    ) {
+      this.spinSim.flipHorizontalInPlace();
+    }
     this.lastTackSign = phys.tackSign;
 
     // Build shared 3D local wind field (includes height shear, mainsail wake shadow, & genoa slot!)
@@ -766,17 +777,61 @@ export class SailPhysicsEngine {
 
     // 2. Tack corner (iu = 0, iv = 0):
     const tackIdx = this.spinSim.nodeIndex(0, 0);
+    const isSymDipGybe = isSym && state.maneuver.active && state.maneuver.type === 'gybe';
     if (isSym) {
-      // Symmetrical: pinned directly to the fixed-length (4.55m) Spinnaker Pole tip!
-      pins.push({
+      if (rig.poleDetached) {
+        // REAL DIP-POLE GYBE: Pole is OFF! Tack floats freely ahead of the forestay on the windward guy!
+        const guyLead = sp.guyLeadLocal;
+        const floatGuyLen = Math.max(
+          2.2,
+          Math.hypot(
+            sp.tackLocal[0] - guyLead[0],
+            sp.tackLocal[1] - guyLead[1],
+            sp.tackLocal[2] - guyLead[2]
+          )
+        );
+        tethers.push({
+          nodeIndex: tackIdx,
+          ax: guyLead[0],
+          ay: guyLead[1],
+          az: guyLead[2],
+          maxLength: floatGuyLen,
+          compliance: 0.0003,
+        });
+      } else if (isSymDipGybe && state.maneuver.progress >= 0.78 && state.maneuver.progress < 0.90) {
+        // Smooth pole-jaw re-capture right after the pole rises on the new windward side!
+        const capW = lerp(0.28, 1.0, (state.maneuver.progress - 0.78) / 0.12);
+        pins.push({
+          nodeIndex: tackIdx,
+          x: rig.poleTipLocal[0],
+          y: rig.poleTipLocal[1],
+          z: rig.poleTipLocal[2],
+          weight: capW,
+        });
+      } else {
+        // Symmetrical: pinned directly to the fixed-length (4.55m) Spinnaker Pole tip!
+        pins.push({
+          nodeIndex: tackIdx,
+          x: rig.poleTipLocal[0],
+          y: rig.poleTipLocal[1],
+          z: rig.poleTipLocal[2],
+          weight: 1.0,
+        });
+      }
+    } else if (sp.type === 'asym_pole') {
+      // Asym-on-Pole: tack essentially touches the pole jaws (tight ~3..26cm gap line!)
+      const anchor = rig.poleTipLocal;
+      const gapRopeLen = 0.03 + (1 - state.spinnaker.spinTackLine) * 0.24;
+      tethers.push({
         nodeIndex: tackIdx,
-        x: rig.poleTipLocal[0],
-        y: rig.poleTipLocal[1],
-        z: rig.poleTipLocal[2],
-        weight: 1.0,
+        ax: anchor[0],
+        ay: anchor[1],
+        az: anchor[2],
+        maxLength: gapRopeLen,
+        compliance: 0.00002,
       });
     } else {
-      // Asym (on Bowsprit/Stemhead) or Asym-on-Pole: REAL TACK LINE ROPE TETHER!
+      // Asym on Bowsprit/Stemhead: REAL TACK LINE ROPE TETHER!
       const anchor = sp.tackAnchorLocal;
       const tackRopeLen = 0.16 + (1 - state.spinnaker.spinTackLine) * 1.95;
       tethers.push({
@@ -820,6 +875,8 @@ export class SailPhysicsEngine {
     const headRef = this.spinSim.totals.headPos;
 
     // Collision: Foretriangle keep-out + Foredeck clearance + Snuffer Sock compression!
+    // During a Sym dip-pole gybe, keep the entire floating kite strictly AHEAD of the forestay so
+    // the sail NEVER passes through the foretriangle while the bare pole dips cleanly behind/underneath!
     this.spinSim.resolveCollision = (pos, i3, _iu, _iv, u, v) => {
       const [cx, cy, cz] = clampSpinVertexOutOfForetriangle(
         rig,
@@ -832,6 +889,18 @@ export class SailPhysicsEngine {
       pos[i3] = cx;
       pos[i3 + 1] = Math.max(BOAT_DIMS.deckY + 0.35, cy);
       pos[i3 + 2] = cz;
+
+      if (isSymDipGybe && v < 0.90) {
+        const forestayTop = getMastPoint(rig, rig.forestayMastT);
+        if (pos[i3 + 1] <= forestayTop[1]) {
+          const stayT = clamp((pos[i3 + 1] - BOAT_DIMS.forestayDeckY) / Math.max(0.1, forestayTop[1] - BOAT_DIMS.forestayDeckY), 0, 1);
+          const stayPt = getForestayPoint(rig, stayT, lee);
+          const gybeMaxZ = stayPt[2] - 0.55 * (1 - Math.pow(v, 2.5)) + 0.25 * pos[i3] * pos[i3];
+          if (pos[i3 + 2] > gybeMaxZ) {
+            pos[i3 + 2] = gybeMaxZ;
+          }
+        }
+      }
 
       // Snuffer Sock radial constraint: everything above sockBottomV gathers tightly inside the sleeve!
       if (sockActive && v >= sockBottomV - 0.04) {

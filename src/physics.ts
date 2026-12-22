@@ -552,25 +552,104 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     state.spinnaker.poleCar
   );
 
-  // Pole swings from right by forestay (5° when reaching) to squared abeam (92°, staying clear of windward shrouds!)
+  // Pole yaw & pitch force balance:
+  // - Pulling the Guy (spinGuy) brings the pole AFT toward the shrouds AND pulls it slightly DOWN (via guy/twing).
+  // - On Asym-on-Pole, the Tack Line runs through the pole jaws to the deck/bowsprit, so bringing the Tack Line IN
+  //   acts as a pole downhaul and YANKS THE POLE DOWN — resisted by how tight the Topping Lift is!
   let poleYawMag = lerp(degToRad(5), degToRad(92), state.spinnaker.spinGuy);
-  const poleSideSign: number = tackSign; // windward side
-  let poleDipPitch = 0;
+  let poleSideSign: number = tackSign; // windward side
+  let poleDetached = false;
 
+  // Base pole elevation set by Topping Lift, then pulled DOWN by Tack Line (asym_pole) & Guy/Twing if topping lift allows!
+  const toppingLiftPitchRad = lerp(degToRad(-8), degToRad(26), state.spinnaker.poleToppingLift);
+  // High topping lift resists downward yank; eased topping lift lets tack line / guy yank the pole steeply down!
+  const liftSlackFactor = lerp(1.0, 0.22, state.spinnaker.poleToppingLift);
+  const tackDownhaulRad =
+    caps.spinnaker === 'asym_pole'
+      ? state.spinnaker.spinTackLine * degToRad(24) * liftSlackFactor
+      : 0;
+  const guyDownhaulRad =
+    state.spinnaker.spinGuy *
+    (degToRad(6) + state.spinnaker.spinTwingGuy * degToRad(10)) *
+    liftSlackFactor;
+
+  // Compute safe minimum pitch so the outer pole tip never clips below the foredeck!
+  const mastAtPolePre = getMastPoint(
+    {
+      rigType: state.rigType,
+      kiteHoist: effectiveKiteHoist,
+      forestayMastT,
+      spinHalyardMastT,
+      mastRakeRad,
+      mastBend,
+      forestaySag,
+      mastHeight: BOAT_DIMS.mastHeight,
+      mastBaseZ: BOAT_DIMS.mastBaseZ,
+      mastBaseY: BOAT_DIMS.mastBaseY,
+      bowspritOut,
+      bowspritTipLocal,
+      polePresent,
+      poleDetached: false,
+      poleYawRad: 0,
+      polePitchRad: 0,
+      poleInboardY,
+      poleLength: BOAT_DIMS.poleLength,
+      poleTipLocal: [0, 0, 0],
+    },
+    (poleInboardY - BOAT_DIMS.mastBaseY) / BOAT_DIMS.mastHeight
+  );
+  const minDeckSafePitch = Math.asin(
+    clamp((BOAT_DIMS.forestayDeckY + 0.26 - mastAtPolePre[1]) / BOAT_DIMS.poleLength, -0.55, 0.05)
+  );
+  let polePitchRad = clamp(
+    toppingLiftPitchRad - tackDownhaulRad - guyDownhaulRad,
+    minDeckSafePitch,
+    degToRad(28)
+  );
+
+  // Real Dip-Pole Gybe for Symmetrical Spinnaker (and dip-swing for Asym-on-Pole):
+  // For Symmetrical: at p=0.18 the jaws TRIP OFF the sail (poleDetached=true!), the bare pole DIPS DOWN
+  // cleanly beneath the forestay inside the foretriangle (passing through 0° at p=0.50), rises on the
+  // NEW windward side, and RE-ATTACHES at p=0.78 while the spinnaker floats 100% forward of the forestay!
   if (state.maneuver.active && state.maneuver.type === 'gybe' && polePresent) {
     const p = state.maneuver.progress;
-    if (p > 0.22 && p < 0.78) {
+    const startSide = state.maneuver.startTwaDeg >= 0 ? 1 : -1;
+    const targetSide = -startSide;
+    if (caps.spinnaker === 'sym') {
+      if (p < 0.18) {
+        // Phase 1: Pole still attached on old windward side, easing slightly forward toward bow
+        poleSideSign = startSide;
+        const prepT = p / 0.18;
+        poleYawMag = lerp(poleYawMag, Math.min(poleYawMag, degToRad(48)), prepT);
+      } else if (p < 0.78) {
+        // Phase 2: POLE DETACHED! Bare pole dips inside foretriangle cleanly below forestay & crosses to new side!
+        poleDetached = true;
+        const dipU = (p - 0.18) / 0.60; // 0..1 across full dip
+        // Smooth signed yaw sweep from old windward side through 0° (centerline) to new windward side!
+        const endYaw = Math.min(poleYawMag, degToRad(48));
+        const signedSweep = lerp(startSide * endYaw, targetSide * endYaw, dipU * dipU * (3 - 2 * dipU));
+        poleSideSign = signedSweep >= 0 ? 1 : -1;
+        poleYawMag = Math.abs(signedSweep);
+        // Dip pitch down cleanly right above foredeck (passing safely under forestay, inside J=4.77m vs pole=4.55m!)
+        const dipBell = Math.sin(Math.PI * dipU);
+        const dipTargetPitch = Math.asin(
+          clamp((BOAT_DIMS.forestayDeckY + 0.28 - mastAtPolePre[1]) / BOAT_DIMS.poleLength, -0.45, 0.0)
+        );
+        polePitchRad = lerp(polePitchRad, dipTargetPitch, Math.pow(dipBell, 0.72));
+      } else {
+        // Phase 3: Re-attached on new windward side, squaring smoothly back to target trim!
+        poleSideSign = targetSide;
+        const settleT = (p - 0.78) / 0.22;
+        const endYaw = Math.min(poleYawMag, degToRad(48));
+        poleYawMag = lerp(endYaw, poleYawMag, settleT);
+      }
+    } else if (p > 0.22 && p < 0.78) {
       const midT = (p - 0.22) / 0.56;
       const dip = Math.sin(Math.PI * midT);
       poleYawMag = lerp(poleYawMag, degToRad(8), dip);
-      poleDipPitch = -degToRad(16) * dip;
+      polePitchRad = lerp(polePitchRad, minDeckSafePitch, dip * 0.7);
     }
   }
-
-  const polePitchRad =
-    lerp(degToRad(-14), degToRad(24), state.spinnaker.poleToppingLift) -
-    state.spinnaker.spinTwingGuy * degToRad(4) +
-    poleDipPitch;
 
   const tempRig: RigState = {
     rigType: state.rigType,
@@ -586,6 +665,7 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     bowspritOut,
     bowspritTipLocal,
     polePresent,
+    poleDetached,
     poleYawRad: poleSideSign * poleYawMag,
     polePitchRad,
     poleInboardY,
@@ -1237,12 +1317,23 @@ function solveSpinnaker(
       tackAnchorLocal[2] - tackEaseLen * 0.30,
     ];
   } else if (spinType === 'sym') {
-    tackLocal = [rig.poleTipLocal[0], rig.poleTipLocal[1], rig.poleTipLocal[2]];
+    if (rig.poleDetached) {
+      // During a dip-pole gybe, the pole is OFF — the windward corner floats freely well FORWARD of the forestay!
+      tackLocal = [
+        tackSign * 2.55,
+        2.75,
+        BOAT_DIMS.forestayDeckZ - 1.45,
+      ];
+    } else {
+      tackLocal = [rig.poleTipLocal[0], rig.poleTipLocal[1], rig.poleTipLocal[2]];
+    }
   } else if (spinType === 'asym_pole') {
+    // Asym-on-Pole: tack essentially touches the pole jaws (only a short 6..36cm gap line!)
+    const gapLen = 0.06 + (1 - sp.spinTackLine) * 0.30;
     tackLocal = [
-      rig.poleTipLocal[0] + tackSign * tackEaseLen * 0.22,
-      rig.poleTipLocal[1] + tackEaseLen * 0.62,
-      rig.poleTipLocal[2] - tackEaseLen * 0.28,
+      rig.poleTipLocal[0],
+      rig.poleTipLocal[1] + gapLen * 0.88,
+      rig.poleTipLocal[2] - gapLen * 0.32,
     ];
   } else {
     tackLocal = tackAnchorLocal;
@@ -1393,11 +1484,19 @@ function solveSpinnaker(
   const sockFootY = tackLocal[1] + 0.15;
   const sockFootZ = lerp(tackLocal[2], headLocal[2], 0.08);
 
-  const clewPreSock: [number, number, number] = [
-    lerp(rawClewX, leewardSign * 1.4, gybeSweep * 0.55),
-    rawClewY + gybeSweep * 0.35,
-    lerp(rawClewZ, tackAnchorLocal[2] - 0.8, gybeSweep * 0.65),
-  ];
+  const clewPreSock: [number, number, number] =
+    isSym && rig.poleDetached
+      ? [
+          // During Sym dip-pole gybe, keep the leeward clew floating wide & FORWARD of the forestay!
+          leewardSign * 2.55,
+          2.75,
+          BOAT_DIMS.forestayDeckZ - 1.45,
+        ]
+      : [
+          lerp(rawClewX, leewardSign * 1.4, gybeSweep * 0.55),
+          rawClewY + gybeSweep * 0.35,
+          lerp(rawClewZ, tackAnchorLocal[2] - 0.8, gybeSweep * 0.65),
+        ];
   const clewLocal: [number, number, number] = [
     lerp(clewPreSock[0], sockFootX + leewardSign * 0.16, snufferCollapse),
     lerp(clewPreSock[1], sockFootY, snufferCollapse),
