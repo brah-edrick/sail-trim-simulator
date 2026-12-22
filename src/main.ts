@@ -217,7 +217,7 @@ function animate() {
 
   // 3. Apply boat world heading & update rigid hull/rig/boom BEFORE cloth physics so pins match exact spar positions!
   boat.root.rotation.y = state.boatHeadingRad;
-  boat.update(phys);
+  boat.update(phys, state.toggles.darkMode);
 
   // 4. Step real-time XPBD anisotropic cloth + 3D aerodynamic pressure engine!
   const liveTelemetry = sailEngine.step(dt, state, phys, boat, elapsed);

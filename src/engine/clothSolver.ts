@@ -103,6 +103,11 @@ export class SailClothSim {
   readonly invMass: Float32Array;
   readonly force: Float32Array;
   readonly normals: Float32Array;
+  // Cyclic oscillation / corner wig-out detector buffers
+  private readonly prevFrameVel: Float32Array;
+  private readonly frameStartPos: Float32Array;
+  private readonly preCollisionPos: Float32Array;
+  private readonly oscEnergy: Float32Array;
 
   // Per-vertex live aerodynamic diagnostics (drives pressure heatmap + real physics telltales!)
   // flowState: +1 = clean attached lift, 0 = stalled/separated, -1 = luffing/negative pressure, -2 = wake shadow
@@ -165,6 +170,10 @@ export class SailClothSim {
     this.invMass = new Float32Array(this.nodeCount);
     this.force = new Float32Array(this.nodeCount * 3);
     this.normals = new Float32Array(this.nodeCount * 3);
+    this.prevFrameVel = new Float32Array(this.nodeCount * 3);
+    this.frameStartPos = new Float32Array(this.nodeCount * 3);
+    this.preCollisionPos = new Float32Array(this.nodeCount * 3);
+    this.oscEnergy = new Float32Array(this.nodeCount);
 
     this.vertexFlowState = new Float32Array(this.nodeCount);
     this.vertexPressure = new Float32Array(this.nodeCount);
@@ -515,6 +524,8 @@ export class SailClothSim {
         this.vel[i3 + 2] = 0;
       }
     }
+    this.prevFrameVel.fill(0);
+    this.oscEnergy.fill(0);
   }
 
   /**
@@ -559,6 +570,9 @@ export class SailClothSim {
     }
 
     // 3. XPBD Substeps (predict -> solve constraints -> resolve rig collisions -> update velocity)
+    // Snapshot frame-start positions for cyclic corner oscillation detection & stabilization
+    this.frameStartPos.set(this.pos);
+
     // Stiff Dacron/laminate has minimal gravity sag when hoisted & high internal damping;
     // Ultralight nylon spinnaker is light, flowing, and visibly sags under gravity when deflated!
     const gravity = this.kind === 'spinnaker' ? -9.81 : -4.2;
@@ -686,6 +700,10 @@ export class SailClothSim {
         }
       }
 
+      // Velocity-safe collision projection:
+      // Record pre-collision solved position so collision shoves NEVER inject explosive bounce velocity
+      // (the #1 cause of cyclic corner wig-out when a tether pulls a corner against a rig/forestay collider!)
+      this.preCollisionPos.set(this.pos);
       if (this.resolveCollision) {
         for (let iv = 0; iv < this.rows; iv++) {
           const v = iv / this.segV;
@@ -697,12 +715,96 @@ export class SailClothSim {
         }
       }
 
-      // 3e. Update velocities from XPBD position deltas
+      // 3e. Update velocities from XPBD position deltas without collision-bounce amplification
       for (let i = 0; i < this.nodeCount; i++) {
         const i3 = i * 3;
-        this.vel[i3] = (this.pos[i3] - this.prevPos[i3]) * invSubDt;
-        this.vel[i3 + 1] = (this.pos[i3 + 1] - this.prevPos[i3 + 1]) * invSubDt;
-        this.vel[i3 + 2] = (this.pos[i3 + 2] - this.prevPos[i3 + 2]) * invSubDt;
+        const cdx = this.pos[i3] - this.preCollisionPos[i3];
+        const cdy = this.pos[i3 + 1] - this.preCollisionPos[i3 + 1];
+        const cdz = this.pos[i3 + 2] - this.preCollisionPos[i3 + 2];
+        const colDist = Math.hypot(cdx, cdy, cdz);
+
+        if (colDist > 1e-4) {
+          // Use pre-collision velocity and strip inward normal component (zero restitution, gentle slide friction)
+          let vx = (this.preCollisionPos[i3] - this.prevPos[i3]) * invSubDt;
+          let vy = (this.preCollisionPos[i3 + 1] - this.prevPos[i3 + 1]) * invSubDt;
+          let vz = (this.preCollisionPos[i3 + 2] - this.prevPos[i3 + 2]) * invSubDt;
+          const nx = cdx / colDist;
+          const ny = cdy / colDist;
+          const nz = cdz / colDist;
+          const vn = vx * nx + vy * ny + vz * nz;
+          if (vn < 0) {
+            vx -= nx * vn;
+            vy -= ny * vn;
+            vz -= nz * vn;
+          }
+          this.vel[i3] = vx * 0.82;
+          this.vel[i3 + 1] = vy * 0.82;
+          this.vel[i3 + 2] = vz * 0.82;
+        } else {
+          this.vel[i3] = (this.pos[i3] - this.prevPos[i3]) * invSubDt;
+          this.vel[i3 + 1] = (this.pos[i3 + 1] - this.prevPos[i3 + 1]) * invSubDt;
+          this.vel[i3 + 2] = (this.pos[i3 + 2] - this.prevPos[i3 + 2]) * invSubDt;
+        }
+      }
+    }
+
+    // 3e-2. Active Cyclic Corner & Edge Oscillation Detector & Suppressor!
+    // Detects high-frequency velocity reversals (limit-cycle corner "wig-out" from tether/LRA/collision conflict)
+    // and smoothly kills the oscillation without slowing normal unidirectional filling or billowing!
+    for (let iv = 0; iv < this.rows; iv++) {
+      for (let iu = 0; iu < this.cols; iu++) {
+        const idx = iv * this.cols + iu;
+        const pin = pinMap.get(idx);
+        if (pin && (pin.weight === undefined || pin.weight >= 0.99)) {
+          this.oscEnergy[idx] = 0;
+          continue;
+        }
+        const i3 = idx * 3;
+        const vx = this.vel[i3], vy = this.vel[i3 + 1], vz = this.vel[i3 + 2];
+        const pvx = this.prevFrameVel[i3], pvy = this.prevFrameVel[i3 + 1], pvz = this.prevFrameVel[i3 + 2];
+        const spd = Math.hypot(vx, vy, vz);
+        const prevSpd = Math.hypot(pvx, pvy, pvz);
+
+        const isCorner = (iu <= 1 || iu >= this.segU - 1) && (iv <= 1 || iv >= this.segV - 1);
+        const isEdge = iu === 0 || iu === this.segU || iv === 0 || iv === this.segV;
+        const minSpd = isCorner ? 0.55 : isEdge ? 0.95 : 1.55;
+
+        if (spd > minSpd && prevSpd > minSpd) {
+          const cosAng = (vx * pvx + vy * pvy + vz * pvz) / (spd * prevSpd);
+          if (cosAng < -0.28) {
+            // Sharp directional reversal detected!
+            const severity = clamp((-0.28 - cosAng) / 0.72, 0.25, 1.0) * (isCorner ? 0.62 : 0.42);
+            this.oscEnergy[idx] = Math.min(1.0, this.oscEnergy[idx] + severity);
+          } else if (cosAng > 0.35) {
+            // Smooth consistent motion -> decay detector rapidly so normal filling stays snappy!
+            this.oscEnergy[idx] *= 0.68;
+          } else {
+            this.oscEnergy[idx] *= 0.85;
+          }
+        } else {
+          this.oscEnergy[idx] *= 0.82;
+        }
+
+        const oe = this.oscEnergy[idx];
+        if (oe > 0.26) {
+          const suppress = clamp((oe - 0.26) / 0.74, 0, 1);
+          const vKeep = 1 - suppress * (isCorner ? 0.88 : 0.72);
+          this.vel[i3] *= vKeep;
+          this.vel[i3 + 1] *= vKeep;
+          this.vel[i3 + 2] *= vKeep;
+          // Blend position softly back toward frameStartPos to halt cyclic jumping
+          const pBack = suppress * (isCorner ? 0.58 : 0.38);
+          this.pos[i3] = lerp(this.pos[i3], this.frameStartPos[i3], pBack);
+          this.pos[i3 + 1] = lerp(this.pos[i3 + 1], this.frameStartPos[i3 + 1], pBack);
+          this.pos[i3 + 2] = lerp(this.pos[i3 + 2], this.frameStartPos[i3 + 2], pBack);
+          if (this.resolveCollision) {
+            this.resolveCollision(this.pos, i3, iu, iv, iu / this.segU, iv / this.segV);
+          }
+        }
+
+        this.prevFrameVel[i3] = this.vel[i3];
+        this.prevFrameVel[i3 + 1] = this.vel[i3 + 1];
+        this.prevFrameVel[i3 + 2] = this.vel[i3 + 2];
       }
     }
 

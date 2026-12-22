@@ -10,11 +10,14 @@ export interface EnvironmentHandle {
  * and a clear 3D Water Wind Compass Ring showing True Wind (cyan) & Apparent Wind (amber).
  */
 export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
-  // Bright, crisp marine sky background + subtle horizon fog
-  scene.background = new THREE.Color(0xdbeafe);
-  scene.fog = new THREE.FogExp2(0xdbeafe, 0.0085);
+  // Bright, crisp marine sky background + subtle horizon fog (switches cleanly for Dark Mode!)
+  const daySkyColor = new THREE.Color(0xdbeafe);
+  const darkSkyColor = new THREE.Color(0x071324);
+  scene.background = daySkyColor.clone();
+  const fog = new THREE.FogExp2(0xdbeafe, 0.0085);
+  scene.fog = fog;
 
-  // Soft realistic daylight lighting
+  // Soft realistic daylight lighting (dynamically re-tuned in Dark Mode for high-contrast carbon rim lighting!)
   const hemiLight = new THREE.HemisphereLight(0xf0f9ff, 0x0c4a6e, 1.15);
   scene.add(hemiLight);
 
@@ -36,6 +39,11 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   const fillLight = new THREE.DirectionalLight(0xbae6fd, 0.72);
   fillLight.position.set(-16, 12, -14);
   scene.add(fillLight);
+
+  // Subtle rim light for crisp Dark Mode separation on dark hull & carbon sails
+  const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.0);
+  rimLight.position.set(14, 10, -18);
+  scene.add(rimLight);
 
   // Clean stylized ocean surface with subtle moving wave grid
   const oceanGeo = new THREE.PlaneGeometry(240, 240, 72, 72);
@@ -65,6 +73,7 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
     uTime: { value: 0 },
     uDrift: { value: 0 },
     uTwsNorm: { value: 0.4 }, // 0 at 4kt -> 1 at 30kt
+    uDarkMode: { value: 0 },
   };
 
   const windLinesMat = new THREE.ShaderMaterial({
@@ -96,6 +105,7 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
       uniform vec2 uDir;
       uniform float uDrift;
       uniform float uTwsNorm;
+      uniform float uDarkMode;
       varying vec2 vWorldXZ;
 
       float hash11(float p) {
@@ -155,9 +165,11 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
         float intensity = clamp(l1 + l2, 0.0, 1.0);
         if (intensity <= 0.004) discard;
 
-        // Crisp sky-cyan tint in light breeze -> brighter white-cyan in strong wind
-        vec3 baseCol = mix(vec3(0.68, 0.91, 1.0), vec3(0.92, 0.98, 1.0), uTwsNorm);
-        float alpha = intensity * radMask * mix(0.28, 0.56, uTwsNorm);
+        // Crisp sky-cyan tint in light breeze -> brighter white-cyan in strong wind (luminous in Dark Mode!)
+        vec3 dayCol = mix(vec3(0.68, 0.91, 1.0), vec3(0.92, 0.98, 1.0), uTwsNorm);
+        vec3 nightCol = mix(vec3(0.24, 0.78, 0.98), vec3(0.75, 0.95, 1.0), uTwsNorm);
+        vec3 baseCol = mix(dayCol, nightCol, uDarkMode);
+        float alpha = intensity * radMask * mix(0.28, 0.56, uTwsNorm) * mix(1.0, 1.28, uDarkMode);
         gl_FragColor = vec4(baseCol, alpha);
       }
     `,
@@ -168,9 +180,10 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   scene.add(windLinesMesh);
 
   // Subtle translucent depth plane below so fin keel & bulb read cleanly underwater
+  const deepPlaneMat = new THREE.MeshBasicMaterial({ color: 0x0c4a6e });
   const deepPlane = new THREE.Mesh(
     new THREE.PlaneGeometry(240, 240),
-    new THREE.MeshBasicMaterial({ color: 0x0c4a6e })
+    deepPlaneMat
   );
   deepPlane.rotation.x = -Math.PI / 2;
   deepPlane.position.y = -3.8;
@@ -200,15 +213,16 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   scene.add(compassGroup);
 
   const ringRadius = 9.2;
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xe0f2fe,
+    transparent: true,
+    opacity: 0.55,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
   const ringMesh = new THREE.Mesh(
     new THREE.RingGeometry(ringRadius - 0.10, ringRadius + 0.10, 96),
-    new THREE.MeshBasicMaterial({
-      color: 0xe0f2fe,
-      transparent: true,
-      opacity: 0.55,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    })
+    ringMat
   );
   ringMesh.rotation.x = -Math.PI / 2;
   compassGroup.add(ringMesh);
@@ -258,8 +272,39 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   let waveOffsetX = 0;
   let waveOffsetZ = 0;
   let windDrift = 0;
+  let lastDarkMode: boolean | null = null;
 
   const update = (state: AppState, phys: PhysicsOutput, dt: number, timeSec: number) => {
+    // Sync Dark Mode environment palette & studio-night lighting when toggled
+    if (state.toggles.darkMode !== lastDarkMode) {
+      lastDarkMode = state.toggles.darkMode;
+      const dark = lastDarkMode;
+      (scene.background as THREE.Color).copy(dark ? darkSkyColor : daySkyColor);
+      fog.color.copy(dark ? darkSkyColor : daySkyColor);
+      fog.density = dark ? 0.0092 : 0.0085;
+
+      hemiLight.color.setHex(dark ? 0x64748b : 0xf0f9ff);
+      hemiLight.groundColor.setHex(dark ? 0x07263d : 0x0c4a6e);
+      hemiLight.intensity = dark ? 1.25 : 1.15;
+
+      sunLight.color.setHex(dark ? 0xe2e8f0 : 0xfffbeb);
+      sunLight.intensity = dark ? 2.10 : 1.65;
+
+      fillLight.color.setHex(dark ? 0x38bdf8 : 0xbae6fd);
+      fillLight.intensity = dark ? 1.25 : 0.72;
+
+      rimLight.intensity = dark ? 0.85 : 0.0;
+
+      oceanMat.color.setHex(dark ? 0x04182b : 0x0369a1);
+      oceanMat.roughness = dark ? 0.22 : 0.28;
+      oceanMat.metalness = dark ? 0.34 : 0.18;
+      oceanMat.opacity = dark ? 0.92 : 0.88;
+      deepPlaneMat.color.setHex(dark ? 0x010913 : 0x0c4a6e);
+      wakeMat.color.setHex(dark ? 0x7dd3fc : 0xe0f2fe);
+      ringMat.color.setHex(dark ? 0x38bdf8 : 0xe0f2fe);
+      ringMat.opacity = dark ? 0.48 : 0.55;
+      windLinesUniforms.uDarkMode.value = dark ? 1.0 : 0.0;
+    }
     // Move waves backward along boat heading proportional to boat speed
     const spd = phys.boatSpeedKnots * 0.45;
     // Boat bow points along (-sin(heading), 0, -cos(heading)) when rotation.y = heading

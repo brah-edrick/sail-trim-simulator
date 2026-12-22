@@ -1,6 +1,7 @@
 import {
   BOAT_DIMS,
   clamp,
+  clampGenoaVertexToRig,
   clampMainVertexToRig,
   clampSpinVertexOutOfForetriangle,
   getForestayPoint,
@@ -593,20 +594,13 @@ export class SailPhysicsEngine {
       }
     }
 
-    // Genoa collision: keep above deck & prevent passing inward through the mast!
-    this.genoaSim.resolveCollision = (pos, i3, iu, _iv, _u, v) => {
+    // Genoa collision: keep above deck/coachroof and cleanly outside mast, swept spreaders & shrouds!
+    this.genoaSim.resolveCollision = (pos, i3, iu, _iv, u, v) => {
       if (iu === 0) return;
-      if (pos[i3 + 1] < BOAT_DIMS.deckY + 0.28) {
-        pos[i3 + 1] = BOAT_DIMS.deckY + 0.28;
-      }
-      // Keep overlapping genoa outside mast tube
-      const mastPt = getMastPoint(rig, clamp((pos[i3 + 1] - rig.mastBaseY) / rig.mastHeight, 0, 1));
-      const dxM = pos[i3] - mastPt[0];
-      const dzM = pos[i3 + 2] - mastPt[2];
-      const rM = Math.hypot(dxM, dzM);
-      if (rM < 0.22 && v < 0.95) {
-        pos[i3] = mastPt[0] + side * 0.22;
-      }
+      const [cx, cy, cz] = clampGenoaVertexToRig(rig, pos[i3], pos[i3 + 1], pos[i3 + 2], side, u, v);
+      pos[i3] = cx;
+      pos[i3 + 1] = cy;
+      pos[i3 + 2] = cz;
     };
 
     if (needWarmup) {

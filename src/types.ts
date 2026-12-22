@@ -227,6 +227,7 @@ export interface SpinnakerControls {
   spinGuy: number;         // 0 = eased forward (pole near forestay), 1 = squared aft
   spinTackLine: number;    // 0 = eased (high/projected tack), 1 = trimmed down tight
   spinHalyard: number;     // 0 = eased/lowered, 1 = full hoist
+  useSnufferSock: boolean; // Optional snuffer sock & control lines (hidden when disabled)
   snufferSock: number;     // 0 = hoisted open at head, 1 = fully snuffed/doused down to foot
   spinTwingSheet: number;  // 0 = off/high, 1 = pulled down to deck
   spinTwingGuy: number;    // 0 = off/high, 1 = pulled down to deck
@@ -241,6 +242,7 @@ export interface VisualToggles {
   pressure: boolean;
   flow: boolean;
   compass: boolean;
+  darkMode: boolean;
 }
 
 export interface PointOfSailDef {

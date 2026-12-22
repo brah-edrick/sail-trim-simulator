@@ -59,7 +59,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
   registerLine('mastRake', 4, 0.022); // visual highlight along mast centerline when adjusting rake
 
   // Genoa lines
-  registerLine('jibSheet', 4, 0.020);
+  registerLine('jibSheet', 6, 0.020);
   registerLine('jibCunningham', 3, 0.016);
   registerLine('jibHalyard', 4, 0.016);
   registerLine('jibCar', 3, 0.018);
@@ -68,8 +68,8 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
   registerLine('outhauler', 3, 0.017);
 
   // Spinnaker lines
-  registerLine('spinSheet', 4, 0.020);
-  registerLine('spinGuy', 4, 0.020);
+  registerLine('spinSheet', 7, 0.020);
+  registerLine('spinGuy', 6, 0.020);
   registerLine('spinTackLine', 3, 0.019);
   registerLine('spinHalyard', 4, 0.017);
   registerLine('spinSnuffer', 4, 0.016);
@@ -331,10 +331,72 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     const jibCunnPt = getForestayPoint(rig, 0.07, lee);
     const forestayTop = getMastPoint(rig, rig.forestayMastT);
 
-    // Genoa sheet attaches directly to the REAL simulated cloth clew!
+    // Helper: route a sheet/guy segment cleanly OUTSIDE the forestay, shrouds, and hull/coachroof!
+    const buildCollisionSafeSpan = (
+      a: [number, number, number],
+      b: [number, number, number],
+      sideSign: number,
+      clearForestay: boolean,
+      samples = 3
+    ): [number, number, number][] => {
+      const out: [number, number, number][] = [];
+      const forestayTop = getMastPoint(rig, rig.forestayMastT);
+      const deckY = BOAT_DIMS.forestayDeckY;
+      for (let i = 1; i <= samples; i++) {
+        const f = i / (samples + 1);
+        let x = a[0] + (b[0] - a[0]) * f;
+        let y = a[1] + (b[1] - a[1]) * f - Math.sin(Math.PI * f) * 0.14; // subtle natural rope catenary
+        let z = a[2] + (b[2] - a[2]) * f;
+
+        // 1. Keep outside hull beam & above cabin coachroof when running along the boat side
+        if (z > BOAT_DIMS.bowZ && z < BOAT_DIMS.sternZ) {
+          const hullHalfW =
+            z < -2.2
+              ? 0.45 + Math.max(0, (z - BOAT_DIMS.bowZ) / 3.4) * 1.15
+              : z < 2.2
+                ? 1.72
+                : 1.72 - ((z - 2.2) / 3.0) * 0.35;
+          // If line is below sheer/coachroof height inside beam, push cleanly outboard around rail/shroud
+          const minY = Math.abs(x) < 1.25 && z > -2.8 && z < 1.2 ? 1.88 : BOAT_DIMS.deckY + 0.16;
+          if (y < minY && Math.abs(x) < hullHalfW + 0.14) {
+            if (clearForestay) {
+              x = sideSign * Math.max(Math.abs(x), hullHalfW + 0.18);
+            } else {
+              y = minY;
+            }
+          }
+        }
+
+        // 2. Keep outside shrouds near mast chainplate zone (z ~ -0.7..+0.4)
+        if (clearForestay && z > BOAT_DIMS.mastBaseZ - 0.55 && z < BOAT_DIMS.mastBaseZ + 0.75) {
+          const minShroudX = BOAT_DIMS.shroudChainplateX + 0.22;
+          if (x * sideSign < minShroudX) {
+            x = sideSign * minShroudX;
+          }
+        }
+
+        // 3. Never slice through the forestay wire (push cleanly forward/outboard of forestay!)
+        if (clearForestay && y <= forestayTop[1] && z > BOAT_DIMS.forestayDeckZ - 0.4 && z < BOAT_DIMS.mastBaseZ) {
+          const stayT = Math.max(0, Math.min(1, (y - deckY) / Math.max(0.1, forestayTop[1] - deckY)));
+          const stayPt = getForestayPoint(rig, stayT, lee);
+          const dx = x - stayPt[0];
+          const dz = z - stayPt[2];
+          if (Math.hypot(dx, dz) < 0.35 || (dz > -0.15 && Math.abs(dx) < 0.75)) {
+            x = sideSign * Math.max(Math.abs(x), 0.92);
+          }
+        }
+
+        out.push([x, Math.max(BOAT_DIMS.deckY + 0.10, y), z]);
+      }
+      return out;
+    };
+
+    // Genoa sheet attaches directly to the REAL simulated cloth clew and clears cabin/shrouds!
     const liveGenoaClew = phys.genoa.furlAmount < 0.95 ? engine.telemetry.genoaClew : phys.genoa.clewLocal;
+    const jibMidPts = buildCollisionSafeSpan(liveGenoaClew, phys.genoa.leadPointLocal, gSide, false, 2);
     emit('jibSheet', genoaOn, [
       liveGenoaClew,
+      ...jibMidPts,
       phys.genoa.leadPointLocal,
       phys.genoa.carLocal,
       winchPos,
@@ -405,15 +467,19 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     const liveSpinTack = engine.telemetry.spinTack;
     const liveSpinHead = engine.telemetry.spinHead;
 
+    const spinSheetMid = buildCollisionSafeSpan(liveSpinClew, phys.spinnaker.sheetLeadLocal, lee, true, 3);
     emit('spinSheet', spinOn, [
       liveSpinClew,
+      ...spinSheetMid,
       phys.spinnaker.sheetLeadLocal,
       spinSternLee,
       spinWinchLee,
     ]);
 
+    const spinGuyMid = buildCollisionSafeSpan(rig.poleTipLocal, phys.spinnaker.guyLeadLocal, wind, true, 2);
     emit('spinGuy', spinOn && isPoleSpin, [
       rig.poleTipLocal,
+      ...spinGuyMid,
       phys.spinnaker.guyLeadLocal,
       spinSternWind,
       spinWinchWind,
@@ -432,14 +498,14 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
       [liveSpinHead[0], liveSpinHead[1] - 0.1, liveSpinHead[2]],
     ]);
 
-    // Snuffer Sock Control Line (foredeck -> mouth bell -> top block -> foredeck!)
+    // Snuffer Sock Control Line (OPTIONAL: only shown when user enables Snuffer Sock!)
     const sV = phys.spinnaker.sockBottomV;
     const mouthApprox: [number, number, number] = [
       liveSpinTack[0] + (liveSpinHead[0] - liveSpinTack[0]) * sV,
       liveSpinTack[1] + (liveSpinHead[1] - liveSpinTack[1]) * sV,
       liveSpinTack[2] + (liveSpinHead[2] - liveSpinTack[2]) * sV - 0.35,
     ];
-    emit('spinSnuffer', spinOn, [
+    emit('spinSnuffer', spinOn && state.spinnaker.useSnufferSock, [
       [0, BOAT_DIMS.forestayDeckY + 0.1, BOAT_DIMS.forestayDeckZ + 0.9],
       mouthApprox,
       liveSpinHead,

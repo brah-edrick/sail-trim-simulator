@@ -189,9 +189,11 @@ export function initUI(state: AppState, actions: UIActions): UIController {
       Math.abs(state.signedTwaDeg),
       state.twsKnots
     );
+    const keepSock = state.spinnaker.useSnufferSock;
+    const keepSockVal = keepSock ? state.spinnaker.snufferSock : 0;
     state.main = { ...ideal.main };
     state.genoa = { ...ideal.genoa };
-    state.spinnaker = { ...ideal.spinnaker };
+    state.spinnaker = { ...ideal.spinnaker, useSnufferSock: keepSock, snufferSock: keepSockVal };
     syncSlidersFromState();
   };
 
@@ -589,7 +591,22 @@ export function initUI(state: AppState, actions: UIActions): UIController {
       cutDescEl.textContent = `${activeSpec.label} — ${activeSpec.shortDesc}`;
       spinGroup.appendChild(cutDescEl);
 
-      appendControlSlider(spinGroup, 'spinSnuffer', state.spinnaker.snufferSock, (v) => (state.spinnaker.snufferSock = v));
+      // Optional Snuffer Sock toggle + slider (disabled by default to keep foredeck lines clean!)
+      const sockLabel = document.createElement('label');
+      sockLabel.className = 'optional-toggle-row';
+      sockLabel.innerHTML = `<input type="checkbox" ${state.spinnaker.useSnufferSock ? 'checked' : ''}/> Enable Snuffer Sock`;
+      sockLabel.querySelector('input')!.addEventListener('change', (e) => {
+        state.spinnaker.useSnufferSock = (e.target as HTMLInputElement).checked;
+        if (!state.spinnaker.useSnufferSock) {
+          state.spinnaker.snufferSock = 0;
+        }
+        rebuildControls();
+        actions.onStateChanged();
+      });
+      spinGroup.appendChild(sockLabel);
+      if (state.spinnaker.useSnufferSock) {
+        appendControlSlider(spinGroup, 'spinSnuffer', state.spinnaker.snufferSock, (v) => (state.spinnaker.snufferSock = v));
+      }
       appendControlSlider(spinGroup, 'spinSheet', state.spinnaker.spinSheet, (v) => (state.spinnaker.spinSheet = v));
 
       if (caps.spinnaker === 'sym' || caps.spinnaker === 'asym_pole') {

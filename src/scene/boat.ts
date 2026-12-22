@@ -5,7 +5,7 @@ import { PhysicsOutput } from '../types';
 export interface BoatSceneHandle {
   root: THREE.Group;
   hullGroup: THREE.Group; // Heeled & pitched boat body + rig + sails container
-  update: (phys: PhysicsOutput) => void;
+  update: (phys: PhysicsOutput, darkMode?: boolean) => void;
   getBoomPoint: (t: number) => THREE.Vector3;
   getGooseneckPos: () => THREE.Vector3;
 }
@@ -236,8 +236,38 @@ export function createBoatScene(): BoatSceneHandle {
   // Cached gooseneck & boom end for external queries
   const gooseneckVec = new THREE.Vector3(0, 2.25, BOAT_DIMS.mastBaseZ);
   const boomEndVec = new THREE.Vector3(0, 2.25, BOAT_DIMS.mastBaseZ + BOAT_DIMS.boomLength);
+  let lastDarkMode: boolean | null = null;
 
-  const update = (phys: PhysicsOutput) => {
+  const update = (phys: PhysicsOutput, darkMode = false) => {
+    // Switch boat materials cleanly between crisp daylight white and high-contrast dark carbon!
+    if (darkMode !== lastDarkMode) {
+      lastDarkMode = darkMode;
+      hullMat.color.setHex(darkMode ? 0x1e293b : 0xf1f5f9);
+      hullMat.roughness = darkMode ? 0.28 : 0.32;
+      hullMat.metalness = darkMode ? 0.22 : 0.08;
+
+      deckMat.color.setHex(darkMode ? 0x2c3b52 : 0xdbe3ec);
+      deckMat.roughness = darkMode ? 0.56 : 0.65;
+
+      cockpitMat.color.setHex(darkMode ? 0x141e30 : 0xcbd5e1);
+      // Luminous cyan sheer/boot stripe makes the dark hull silhouette pop crisply against dark water!
+      bootStripeMat.color.setHex(darkMode ? 0x38bdf8 : 0x0f172a);
+      bootStripeMat.emissive.setHex(darkMode ? 0x0284c7 : 0x000000);
+      bootStripeMat.emissiveIntensity = darkMode ? 0.45 : 0.0;
+
+      keelMat.color.setHex(darkMode ? 0x0b1220 : 0x1e293b);
+      sparMat.color.setHex(darkMode ? 0x111827 : 0x1e293b);
+      sparMat.metalness = darkMode ? 0.68 : 0.55;
+      alloyMat.color.setHex(darkMode ? 0xcbd5e1 : 0x94a3b8);
+      trackMat.color.setHex(darkMode ? 0x475569 : 0x334155);
+      hardwareAccentMat.color.setHex(darkMode ? 0x38bdf8 : 0x0284c7);
+      hardwareAccentMat.emissive.setHex(darkMode ? 0x0ea5e9 : 0x000000);
+      hardwareAccentMat.emissiveIntensity = darkMode ? 0.40 : 0.0;
+      wireMat.color.setHex(darkMode ? 0x94a3b8 : 0x64748b);
+      bowspritMat.color.setHex(darkMode ? 0x1e293b : 0x0f172a);
+      poleMat.color.setHex(darkMode ? 0x64748b : 0xe2e8f0);
+    }
+
     // Boat heel & pitch
     hullGroup.rotation.z = phys.heelRad;
     hullGroup.rotation.x = phys.pitchRad;

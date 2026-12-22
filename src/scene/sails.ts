@@ -45,18 +45,22 @@ const SOCK_SEGMENTS = 18;
 export function createSailsScene(): SailsSceneHandle {
   const group = new THREE.Group();
 
-  // --- Procedural High-Contrast Sail Textures ---
-  const mainTexStripes = createSailTexture('main', true);
-  const mainTexPlain = createSailTexture('main', false);
-  const genoaTexStripes = createSailTexture('genoa', true);
-  const genoaTexPlain = createSailTexture('genoa', false);
+  // --- Procedural High-Contrast Sail Textures (Daylight White & Dark Carbon 3Di!) ---
+  const mainTexStripes = createSailTexture('main', true, false);
+  const mainTexPlain = createSailTexture('main', false, false);
+  const mainTexStripesDark = createSailTexture('main', true, true);
+  const mainTexPlainDark = createSailTexture('main', false, true);
+  const genoaTexStripes = createSailTexture('genoa', true, false);
+  const genoaTexPlain = createSailTexture('genoa', false, false);
+  const genoaTexStripesDark = createSailTexture('genoa', true, true);
+  const genoaTexPlainDark = createSailTexture('genoa', false, true);
 
   const spinTexCache = new Map<string, THREE.CanvasTexture>();
-  const getSpinTexture = (cut: KiteCutSpec, withStripes: boolean): THREE.CanvasTexture => {
-    const key = `${cut.id}_${withStripes ? 's' : 'p'}`;
+  const getSpinTexture = (cut: KiteCutSpec, withStripes: boolean, darkMode: boolean): THREE.CanvasTexture => {
+    const key = `${cut.id}_${withStripes ? 's' : 'p'}_${darkMode ? 'd' : 'l'}`;
     let tex = spinTexCache.get(key);
     if (!tex) {
-      tex = createKiteTexture(cut, withStripes);
+      tex = createKiteTexture(cut, withStripes, darkMode);
       spinTexCache.set(key, tex);
     }
     return tex;
@@ -84,7 +88,7 @@ export function createSailsScene(): SailsSceneHandle {
   });
 
   const spinMat = new THREE.MeshStandardMaterial({
-    map: getSpinTexture(ASYM_CUTS.A2, true),
+    map: getSpinTexture(ASYM_CUTS.A2, true, false),
     roughness: 0.36,
     metalness: 0.02,
     side: THREE.DoubleSide,
@@ -177,6 +181,7 @@ export function createSailsScene(): SailsSceneHandle {
 
   let stripesEnabled = true;
   let pressureEnabled = false;
+  let darkModeEnabled = false;
   let activeSpinTexKey = '';
 
   const syncClothToGeometry = (
@@ -235,18 +240,44 @@ export function createSailsScene(): SailsSceneHandle {
     boat: BoatSceneHandle
   ) => {
     const showPressure = state.toggles.pressure;
-    if (state.toggles.stripes !== stripesEnabled || showPressure !== pressureEnabled) {
+    const isDark = state.toggles.darkMode;
+    if (
+      state.toggles.stripes !== stripesEnabled ||
+      showPressure !== pressureEnabled ||
+      isDark !== darkModeEnabled
+    ) {
       stripesEnabled = state.toggles.stripes;
       pressureEnabled = showPressure;
+      darkModeEnabled = isDark;
 
       mainMat.vertexColors = showPressure;
       genoaMat.vertexColors = showPressure;
       spinMat.vertexColors = showPressure;
 
-      mainMat.map = stripesEnabled ? mainTexStripes : mainTexPlain;
-      genoaMat.map = stripesEnabled ? genoaTexStripes : genoaTexPlain;
+      // In Flow Map mode always use light neutral cloth so heatmap colors stay crystal-clear
+      const useDarkSail = isDark && !showPressure;
+      mainMat.map = useDarkSail
+        ? stripesEnabled ? mainTexStripesDark : mainTexPlainDark
+        : stripesEnabled ? mainTexStripes : mainTexPlain;
+      genoaMat.map = useDarkSail
+        ? stripesEnabled ? genoaTexStripesDark : genoaTexPlainDark
+        : stripesEnabled ? genoaTexStripes : genoaTexPlain;
+
+      // Subtle cool rim-fill emissive in Dark Mode so shaded dark carbon panels never crush to flat black
+      mainMat.emissive.setHex(useDarkSail ? 0x102036 : 0x000000);
+      mainMat.emissiveIntensity = useDarkSail ? 0.42 : 0.0;
+      genoaMat.emissive.setHex(useDarkSail ? 0x122238 : 0x000000);
+      genoaMat.emissiveIntensity = useDarkSail ? 0.42 : 0.0;
+      spinMat.emissive.setHex(useDarkSail ? 0x0c1829 : 0x000000);
+      spinMat.emissiveIntensity = useDarkSail ? 0.32 : 0.0;
+
+      reefBundleMat.color.setHex(isDark ? 0x263448 : 0xe2e8f0);
+      furlRollMat.color.setHex(isDark ? 0x2a3950 : 0xe2e8f0);
+      sockMat.color.setHex(isDark ? 0x334155 : 0xf8fafc);
+
       mainMat.needsUpdate = true;
       genoaMat.needsUpdate = true;
+      spinMat.needsUpdate = true;
       activeSpinTexKey = '';
     }
 
@@ -326,13 +357,13 @@ export function createSailsScene(): SailsSceneHandle {
     if (sp.active) {
       const isSym = sp.type === 'sym';
       const cutSpec: KiteCutSpec = isSym ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
-      const desiredKey = `${cutSpec.id}_${stripesEnabled ? 's' : 'p'}_${showPressure ? 'pm' : 'cl'}`;
+      const desiredKey = `${cutSpec.id}_${stripesEnabled ? 's' : 'p'}_${showPressure ? 'pm' : isDark ? 'dk' : 'cl'}`;
       if (desiredKey !== activeSpinTexKey) {
         activeSpinTexKey = desiredKey;
         // In Pressure Map mode use a bright neutral striped texture so flow colors read unmistakably!
         spinMat.map = showPressure
           ? createNeutralKiteStripeTexture(cutSpec.id, stripesEnabled)
-          : getSpinTexture(cutSpec, stripesEnabled);
+          : getSpinTexture(cutSpec, stripesEnabled, isDark);
         spinMat.needsUpdate = true;
       }
 
@@ -481,7 +512,7 @@ function createNeutralKiteStripeTexture(cutId: string, withStripes: boolean): TH
   return tex;
 }
 
-function createKiteTexture(cut: KiteCutSpec, withStripes: boolean): THREE.CanvasTexture {
+function createKiteTexture(cut: KiteCutSpec, withStripes: boolean, darkMode = false): THREE.CanvasTexture {
   const size = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -529,7 +560,13 @@ function createKiteTexture(cut: KiteCutSpec, withStripes: boolean): THREE.Canvas
     ctx.fillRect(size * 0.94, 0, size * 0.06, size);
   }
 
-  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  // Dark Mode nocturnal kite tint: rich dark carbon-tinted jewel palette with crisp luminous contrast!
+  if (darkMode) {
+    ctx.fillStyle = 'rgba(9, 16, 30, 0.54)';
+    ctx.fillRect(0, 0, size, size);
+  }
+
+  ctx.strokeStyle = darkMode ? 'rgba(186,230,253,0.16)' : 'rgba(255,255,255,0.14)';
   ctx.lineWidth = 2;
   for (let i = 1; i < 16; i++) {
     const y = (i / 16) * size;
@@ -543,12 +580,19 @@ function createKiteTexture(cut: KiteCutSpec, withStripes: boolean): THREE.Canvas
     const vertPositions = [0.16, 0.33, 0.50, 0.67, 0.84];
     for (const u of vertPositions) {
       const x = u * size;
-      ctx.fillStyle = 'rgba(255,255,255,0.86)';
-      ctx.fillRect(x - 9, 0, 18, size);
-      ctx.fillStyle = cut.stripeColor;
-      ctx.fillRect(x - 5, 0, 10, size);
+      if (darkMode) {
+        ctx.fillStyle = 'rgba(15,23,42,0.75)';
+        ctx.fillRect(x - 10, 0, 20, size);
+        ctx.fillStyle = '#7dd3fc';
+        ctx.fillRect(x - 4, 0, 8, size);
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.86)';
+        ctx.fillRect(x - 9, 0, 18, size);
+        ctx.fillStyle = cut.stripeColor;
+        ctx.fillRect(x - 5, 0, 10, size);
+      }
     }
-    ctx.fillStyle = 'rgba(15,23,42,0.45)';
+    ctx.fillStyle = darkMode ? 'rgba(224,242,254,0.72)' : 'rgba(15,23,42,0.45)';
     for (const v of [0.25, 0.50, 0.75]) {
       const y = (1 - v) * size;
       for (const u of vertPositions) {
@@ -558,20 +602,25 @@ function createKiteTexture(cut: KiteCutSpec, withStripes: boolean): THREE.Canvas
   }
 
   ctx.save();
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+  ctx.fillStyle = darkMode ? 'rgba(7, 15, 28, 0.90)' : 'rgba(15, 23, 42, 0.78)';
   ctx.beginPath();
   ctx.roundRect(size * 0.41, size * 0.36, size * 0.18, size * 0.11, 20);
   ctx.fill();
+  if (darkMode) {
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 4;
+    ctx.stroke();
+  }
   ctx.font = '800 68px Inter, -apple-system, sans-serif';
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = darkMode ? '#e0f2fe' : '#ffffff';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(cut.id, size * 0.5, size * 0.418);
   ctx.restore();
 
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, 12, size);
-  ctx.fillRect(size - 12, 0, 12, size);
+  ctx.fillStyle = darkMode ? '#38bdf8' : '#ffffff';
+  ctx.fillRect(0, 0, 10, size);
+  ctx.fillRect(size - 10, 0, 10, size);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -580,29 +629,64 @@ function createKiteTexture(cut: KiteCutSpec, withStripes: boolean): THREE.Canvas
   return tex;
 }
 
-function createSailTexture(kind: 'main' | 'genoa', withStripes: boolean): THREE.CanvasTexture {
+function createSailTexture(kind: 'main' | 'genoa', withStripes: boolean, darkMode = false): THREE.CanvasTexture {
   const size = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.fillStyle = kind === 'main' ? '#f8fafc' : '#f1f5f9';
-  ctx.fillRect(0, 0, size, size);
+  if (darkMode) {
+    // Sleek dark carbon-3Di racing laminate membrane!
+    const grad = ctx.createLinearGradient(0, 0, size, size);
+    if (kind === 'main') {
+      grad.addColorStop(0, '#1e293b');
+      grad.addColorStop(0.55, '#273549');
+      grad.addColorStop(1, '#1a2435');
+    } else {
+      grad.addColorStop(0, '#223045');
+      grad.addColorStop(0.55, '#2d3f58');
+      grad.addColorStop(1, '#1e2b3e');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = 'rgba(148,163,184,0.28)';
-  ctx.lineWidth = 2;
-  for (let i = 1; i < 12; i++) {
-    const y = (i / 12) * size;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(size, y);
-    ctx.stroke();
+    // Subtle carbon load-fiber radial lattice
+    ctx.strokeStyle = 'rgba(148,163,184,0.16)';
+    ctx.lineWidth = 2;
+    for (let i = 1; i < 14; i++) {
+      const y = (i / 14) * size;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(size, y);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(56,189,248,0.08)';
+    ctx.lineWidth = 1.5;
+    for (let i = -8; i < 16; i++) {
+      ctx.beginPath();
+      ctx.moveTo((i / 10) * size, size);
+      ctx.lineTo(((i + 6) / 10) * size, 0);
+      ctx.stroke();
+    }
+  } else {
+    ctx.fillStyle = kind === 'main' ? '#f8fafc' : '#f1f5f9';
+    ctx.fillRect(0, 0, size, size);
+
+    ctx.strokeStyle = 'rgba(148,163,184,0.28)';
+    ctx.lineWidth = 2;
+    for (let i = 1; i < 12; i++) {
+      const y = (i / 12) * size;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(size, y);
+      ctx.stroke();
+    }
   }
 
   if (kind === 'main') {
     const battens = [0.22, 0.44, 0.66, 0.84];
-    ctx.fillStyle = 'rgba(51,65,85,0.35)';
+    ctx.fillStyle = darkMode ? 'rgba(203,213,225,0.28)' : 'rgba(51,65,85,0.35)';
     for (let i = 0; i < battens.length; i++) {
       const y = (1 - battens[i]) * size;
       const startX = i >= 2 ? 0 : size * 0.45;
@@ -612,20 +696,23 @@ function createSailTexture(kind: 'main' | 'genoa', withStripes: boolean): THREE.
 
   if (withStripes) {
     const stripeHeights = [0.26, 0.52, 0.76];
-    const stripeColor = kind === 'main' ? '#0f172a' : '#0369a1';
+    const stripeColor = darkMode
+      ? kind === 'main' ? '#38bdf8' : '#7dd3fc'
+      : kind === 'main' ? '#0f172a' : '#0369a1';
     for (const v of stripeHeights) {
       const y = (1 - v) * size;
       ctx.fillStyle = stripeColor;
       ctx.fillRect(0, y - 7, size, 14);
 
-      ctx.fillStyle = '#38bdf8';
+      ctx.fillStyle = darkMode ? '#ffffff' : '#38bdf8';
       ctx.fillRect(size * 0.40 - 3, y - 16, 6, 32);
-      ctx.fillStyle = '#f59e0b';
+      ctx.fillStyle = '#fbbf24';
       ctx.fillRect(size * 0.50 - 2, y - 13, 4, 26);
     }
   }
 
-  ctx.fillStyle = 'rgba(15,23,42,0.18)';
+  // Crisp edge tape so sail perimeter always reads sharply against dark sky/water
+  ctx.fillStyle = darkMode ? 'rgba(148,163,184,0.42)' : 'rgba(15,23,42,0.18)';
   ctx.fillRect(0, 0, 12, size);
   ctx.fillRect(size - 10, 0, 10, size);
 
