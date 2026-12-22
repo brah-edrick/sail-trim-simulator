@@ -1,0 +1,822 @@
+export type RigType = 'fractional' | 'masthead';
+export type KiteHoistType = 'masthead' | 'fractional';
+export type ForesailType = 'none' | 'genoa' | 'asym' | 'sym' | 'asym_pole';
+export type SpinnakerType = 'none' | 'asym' | 'sym' | 'asym_pole';
+export type AsymCutId = 'A1' | 'A2' | 'A3' | 'A4';
+export type SymCutId = 'S1' | 'S2' | 'S3' | 'S4';
+export type MainReefLevel = 0 | 1 | 2;
+
+export interface KiteCutSpec {
+  id: AsymCutId | SymCutId;
+  kind: 'asym' | 'sym';
+  label: string;
+  shortDesc: string;
+  sfMeters: number;          // Real foot cloth length (SF)
+  smgRatio: number;          // Real Mid-Girth / Foot ratio (SMG / SF, e.g. 0.78 reacher .. 1.02 runner)
+  draftPos: number;          // Horizontal draft position (0.36-0.42 Asym, 0.50 Sym)
+  luffRound: number;         // Forward/windward luff round projection (stronger on runners, flatter on reachers)
+  fullnessMult: number;      // Belly depth multiplier
+  areaScale: number;         // Overall kite size multiplier
+  idealMinTwa: number;       // Optimal TWA lower bound
+  idealMaxTwa: number;       // Optimal TWA upper bound
+  idealTwsMid: number;       // Sweet-spot TWS
+  colors: [string, string, string]; // 3-stop distinct cloth gradient
+  stripeColor: string;       // Crisp vertical draft stripe color
+}
+
+export const ASYM_CUTS: Record<AsymCutId, KiteCutSpec> = {
+  A1: {
+    id: 'A1',
+    kind: 'asym',
+    label: 'A1 Light VMG',
+    shortDesc: 'Flat entry, SMG 82% — light-air reaching & VMG',
+    sfMeters: 7.4,
+    smgRatio: 0.82,
+    draftPos: 0.37,
+    luffRound: 1.05,
+    fullnessMult: 0.84,
+    areaScale: 0.98,
+    idealMinTwa: 74,
+    idealMaxTwa: 122,
+    idealTwsMid: 9,
+    colors: ['#1d4ed8', '#3b82f6', '#dbeafe'],
+    stripeColor: '#0f172a',
+  },
+  A2: {
+    id: 'A2',
+    kind: 'asym',
+    label: 'A2 Runner',
+    shortDesc: 'Full runner, SMG 98% — deep windward-projecting luff',
+    sfMeters: 8.4,
+    smgRatio: 0.98,
+    draftPos: 0.42,
+    luffRound: 1.72,
+    fullnessMult: 1.12,
+    areaScale: 1.06,
+    idealMinTwa: 112,
+    idealMaxTwa: 158,
+    idealTwsMid: 14,
+    colors: ['#dc2626', '#f97316', '#fde047'],
+    stripeColor: '#0f172a',
+  },
+  A3: {
+    id: 'A3',
+    kind: 'asym',
+    label: 'A3 Reacher',
+    shortDesc: 'Flat reacher, SMG 78% — straight luff, tight exit',
+    sfMeters: 7.0,
+    smgRatio: 0.78,
+    draftPos: 0.36,
+    luffRound: 0.78,
+    fullnessMult: 0.76,
+    areaScale: 0.92,
+    idealMinTwa: 70,
+    idealMaxTwa: 126,
+    idealTwsMid: 16,
+    colors: ['#047857', '#10b981', '#a7f3d0'],
+    stripeColor: '#0f172a',
+  },
+  A4: {
+    id: 'A4',
+    kind: 'asym',
+    label: 'A4 Heavy Run',
+    shortDesc: 'Heavy runner, SMG 92% — compact, controlled deep air',
+    sfMeters: 7.4,
+    smgRatio: 0.92,
+    draftPos: 0.41,
+    luffRound: 1.28,
+    fullnessMult: 0.95,
+    areaScale: 0.86,
+    idealMinTwa: 120,
+    idealMaxTwa: 162,
+    idealTwsMid: 23,
+    colors: ['#1e3a8a', '#f59e0b', '#fef3c7'],
+    stripeColor: '#0f172a',
+  },
+};
+
+export const SYM_CUTS: Record<SymCutId, KiteCutSpec> = {
+  S1: {
+    id: 'S1',
+    kind: 'sym',
+    label: 'S1 Light VMG',
+    shortDesc: 'Light-air sym, SMG 92% — full shoulders for light VMG',
+    sfMeters: 8.0,
+    smgRatio: 0.92,
+    draftPos: 0.50,
+    luffRound: 1.18,
+    fullnessMult: 0.94,
+    areaScale: 0.98,
+    idealMinTwa: 94,
+    idealMaxTwa: 155,
+    idealTwsMid: 9,
+    colors: ['#7c3aed', '#c026d3', '#f5d0fe'],
+    stripeColor: '#1e1b4b',
+  },
+  S2: {
+    id: 'S2',
+    kind: 'sym',
+    label: 'S2 Full Runner',
+    shortDesc: 'Max-area runner, SMG 102% — deep spherical dome',
+    sfMeters: 8.5,
+    smgRatio: 1.02,
+    draftPos: 0.50,
+    luffRound: 1.48,
+    fullnessMult: 1.18,
+    areaScale: 1.06,
+    idealMinTwa: 118,
+    idealMaxTwa: 178,
+    idealTwsMid: 14,
+    colors: ['#0e7490', '#06b6d4', '#cffafe'],
+    stripeColor: '#0f172a',
+  },
+  S3: {
+    id: 'S3',
+    kind: 'sym',
+    label: 'S3 Reacher',
+    shortDesc: 'Flat reaching sym, SMG 82% — narrow shoulders for reaching',
+    sfMeters: 7.3,
+    smgRatio: 0.82,
+    draftPos: 0.50,
+    luffRound: 0.82,
+    fullnessMult: 0.78,
+    areaScale: 0.92,
+    idealMinTwa: 84,
+    idealMaxTwa: 136,
+    idealTwsMid: 16,
+    colors: ['#ca8a04', '#facc15', '#fef9c3'],
+    stripeColor: '#1e293b',
+  },
+  S4: {
+    id: 'S4',
+    kind: 'sym',
+    label: 'S4 Heavy Run',
+    shortDesc: 'Heavy-weather sym, SMG 90% — smaller, flatter, stable',
+    sfMeters: 7.1,
+    smgRatio: 0.90,
+    draftPos: 0.50,
+    luffRound: 1.02,
+    fullnessMult: 0.92,
+    areaScale: 0.84,
+    idealMinTwa: 126,
+    idealMaxTwa: 178,
+    idealTwsMid: 24,
+    colors: ['#991b1b', '#e11d48', '#ffe4e6'],
+    stripeColor: '#0f172a',
+  },
+};
+
+export type CameraPreset = 'quarter' | 'leech' | 'top' | 'bow' | 'helm';
+
+export type ControlLineId =
+  // Mainsail & Rig
+  | 'mainSheet'
+  | 'traveler'
+  | 'mainCunningham'
+  | 'mainHalyard'
+  | 'outhaul'
+  | 'boomVang'
+  | 'leechLine'
+  | 'backstay'
+  | 'mastRake'
+  // Genoa / Headsail
+  | 'jibSheet'
+  | 'jibCunningham'
+  | 'jibHalyard'
+  | 'jibCar'
+  | 'genoaFurler'
+  | 'inhauler'
+  | 'outhauler'
+  // Spinnaker
+  | 'spinSheet'
+  | 'spinGuy'
+  | 'spinTackLine'
+  | 'spinHalyard'
+  | 'spinSnuffer'
+  | 'spinTwingSheet'
+  | 'spinTwingGuy'
+  | 'poleToppingLift'
+  | 'poleCar';
+
+export interface MainControls {
+  mainSheet: number;       // 0 = fully eased, 1 = fully trimmed
+  traveler: number;        // -1 = full leeward, 0 = centerline, +1 = full windward
+  mainCunningham: number;  // 0 = slack, 1 = max tension
+  mainHalyard: number;     // 0 = eased/slack, 1 = full hoist & tight
+  outhaul: number;         // 0 = eased (full foot), 1 = tight (flat foot)
+  boomVang: number;        // 0 = slack, 1 = max down tension
+  leechLine: number;       // 0 = slack (flutter), 0.45 = ideal, 1 = hooked
+  backstay: number;        // 0 = slack, 1 = max tension
+  mastRake: number;        // -1 = forward, 0 = neutral, +1 = heavy aft rake
+}
+
+export interface GenoaControls {
+  jibSheet: number;        // 0 = eased, 1 = trimmed hard
+  jibCunningham: number;   // 0 = slack, 1 = tight
+  jibHalyard: number;      // 0 = slack, 1 = full hoist & tight
+  jibCar: number;          // 0 = full aft, 0.5 = mid, 1 = full forward
+  furlAmount: number;      // 0 = full unfurled, 1 = completely furled on forestay
+  useInhauler: boolean;
+  inhauler: number;        // 0 = off, 1 = pulled inboard
+  useOuthauler: boolean;
+  outhauler: number;       // 0 = off, 1 = pulled outboard to rail
+}
+
+export interface SpinnakerControls {
+  spinSheet: number;       // 0 = eased, 1 = trimmed tight
+  spinGuy: number;         // 0 = eased forward (pole near forestay), 1 = squared aft
+  spinTackLine: number;    // 0 = eased (high/projected tack), 1 = trimmed down tight
+  spinHalyard: number;     // 0 = eased/lowered, 1 = full hoist
+  snufferSock: number;     // 0 = hoisted open at head, 1 = fully snuffed/doused down to foot
+  spinTwingSheet: number;  // 0 = off/high, 1 = pulled down to deck
+  spinTwingGuy: number;    // 0 = off/high, 1 = pulled down to deck
+  poleToppingLift: number; // 0 = low outer pole end, 0.5 = level, 1 = high outer pole end
+  poleCar: number;         // 0 = low on mast, 0.5 = mid, 1 = high on mast
+}
+
+export interface VisualToggles {
+  stripes: boolean;
+  telltales: boolean;
+  lines: boolean;
+  flow: boolean;
+  compass: boolean;
+}
+
+export interface PointOfSailDef {
+  id: string;
+  label: string;
+  twaDeg: number; // Unsigned magnitude 0..180
+  shortDesc: string;
+}
+
+export interface ManeuverState {
+  active: boolean;
+  type: 'tack' | 'gybe' | null;
+  progress: number;          // 0..1
+  duration: number;          // seconds
+  startHeadingRad: number;
+  targetHeadingRad: number;
+  worldWindFromRad: number;
+  startTwaDeg: number;
+  targetTwaDeg: number;
+}
+
+export interface AppState {
+  rigType: RigType;
+  kiteHoist: KiteHoistType;
+  bowsprit: boolean;
+  mainUp: boolean;
+  mainReef: MainReefLevel;
+  foresail: ForesailType;
+  asymCut: AsymCutId;
+  symCut: SymCutId;
+  wingOnWing: boolean;
+  twsKnots: number;          // True wind speed (5..30 kt)
+  signedTwaDeg: number;      // -178..+178 (+ = Starboard tack, - = Port tack)
+  boatHeadingRad: number;    // World heading of bow
+  worldWindFromRad: number;  // World angle wind blows FROM
+  main: MainControls;
+  genoa: GenoaControls;
+  spinnaker: SpinnakerControls;
+  toggles: VisualToggles;
+  highlightedLine: ControlLineId | null;
+  maneuver: ManeuverState;
+}
+
+export interface SailDiagnostic {
+  sail: 'Mainsail' | 'Genoa' | 'Spinnaker';
+  status: 'optimal' | 'warning' | 'alert';
+  summary: string;
+  metrics: string;
+}
+
+export interface RigState {
+  rigType: RigType;
+  kiteHoist: KiteHoistType;
+  forestayMastT: number;     // ~0.83 fractional, ~0.985 masthead
+  spinHalyardMastT: number;  // ~0.855 fractional kite, ~0.99 masthead kite
+  mastRakeRad: number;       // Positive = aft tilt
+  mastBend: number;          // Meters of mid-mast forward bow
+  forestaySag: number;       // Meters of leeward/aft sag at mid forestay
+  mastHeight: number;
+  mastBaseZ: number;
+  mastBaseY: number;
+  bowspritOut: number;       // 0 or 1
+  bowspritTipLocal: [number, number, number];
+  polePresent: boolean;
+  poleYawRad: number;        // Signed angle from bow toward windward/aft
+  polePitchRad: number;      // Outer end elevation angle
+  poleInboardY: number;      // Pole car height on mast
+  poleLength: number;
+  poleTipLocal: [number, number, number];
+}
+
+export interface MainAeroState {
+  active: boolean;
+  reefLevel: MainReefLevel;
+  hoistScale: number;        // 1.0 full, 0.78 Reef 1, 0.58 Reef 2
+  footScale: number;         // 1.0 full, 0.87 Reef 1, 0.73 Reef 2
+  roachScale: number;        // Larger roach on fractional rig, narrower on masthead rig
+  boomAngleRad: number;      // Signed yaw from centerline (leeward side)
+  boomPitchRad: number;      // Slight upward lift when sheet & vang eased
+  travelerX: number;         // Car X position on track
+  camberDepth: number;       // Max camber ratio (0.04..0.22)
+  footCamber: number;        // Lower camber ratio driven by outhaul
+  draftPos: number;          // 0.30..0.60 (fraction aft from luff)
+  twistRad: number;          // Total head-to-foot twist in radians
+  leechHook: number;         // 0..+0.085 (positive = hooked to windward)
+  leechFlutter: number;      // 0..1 flutter amplitude when leech line slack
+  luffWrinkles: number;      // 0..1 horizontal speed wrinkles when halyard/cunningham slack
+  headDrop: number;          // Meters dropped when halyard eased
+  luffingAmount: number;     // 0..1 intensity of luffing/flogging
+  stallAmount: number;       // 0..1 intensity of leech stall
+  efficiency: number;        // 0..1
+  aoaFootDeg: number;
+  aoaMidDeg: number;
+  aoaHeadDeg: number;
+  leechTelltaleFlow: number[]; // Per height: +1 smooth aft, 0 stall/wrap, -1 luffing
+}
+
+export interface GenoaAeroState {
+  active: boolean;
+  furlAmount: number;        // 0 = full, 1 = fully rolled onto forestay
+  furlScale: number;         // 1 - furlAmount (visible sail exposure)
+  sideSign: 1 | -1;          // Leeward normally, or windward when Wing-on-Wing!
+  wingOnWingActive: boolean;
+  whiskerInboardLocal: [number, number, number];
+  blanketing: number;        // 0..1 mainsail shadow collapse when running same-side
+  footLength: number;        // Larger overlapping genoa on masthead rig
+  clewLocal: [number, number, number];
+  leadPointLocal: [number, number, number];
+  carLocal: [number, number, number];
+  camberDepth: number;       // 0.06..0.22
+  draftPos: number;          // 0.30..0.58
+  twistRad: number;
+  luffWrinkles: number;
+  headDrop: number;
+  luffingAmount: number;
+  stallAmount: number;
+  efficiency: number;
+  sheetingAngleDeg: number;
+  windwardTelltale: number[];
+  leewardTelltale: number[];
+  leechTelltale: number[];
+}
+
+export interface SpinnakerAeroState {
+  active: boolean;
+  type: SpinnakerType;
+  cutId: AsymCutId | SymCutId;
+  snufferSock: number;       // 0 = hoisted open, 1 = fully snuffed/doused
+  sockBottomV: number;       // Normalized height v in [0, 1] of the snuffer mouth bell
+  areaScale: number;
+  sfMeters: number;          // Real foot cloth length (SF)
+  smgMeters: number;         // Real mid-girth cloth width (SMG)
+  draftPos: number;          // Horizontal draft position (0.36-0.42 Asym, 0.50 Sym)
+  luffRound: number;         // Effective luff projection (responds to tackline & cut!)
+  tackAnchorLocal: [number, number, number]; // Bowsprit tip, stemhead, or pole tip
+  tackLocal: [number, number, number];
+  clewLocal: [number, number, number];
+  headLocal: [number, number, number];
+  sheetLeadLocal: [number, number, number];
+  guyLeadLocal: [number, number, number];
+  fullness: number;          // 0.12..1.15 billow factor
+  shoulderWidth: number;     // Width multiplier
+  luffCurl: number;          // 0..1 inward curl along leading edge
+  collapseAmount: number;    // 0..1 full deflation/inversion/gravity sag
+  overTrim: number;          // 0..1 choked/over-sheeted
+  blanketing: number;        // 0..1 mainsail wind shadow collapse
+  rollOscillation: number;   // -1..1 side-to-side instability
+  efficiency: number;
+  luffTelltale: number[];
+  leechTelltale: number[];
+}
+
+export interface PhysicsOutput {
+  tackSign: 1 | -1;          // +1 = Starboard tack (wind from +X), -1 = Port tack (wind from -X)
+  leewardSign: 1 | -1;       // -tackSign
+  absTwaDeg: number;
+  signedAwaDeg: number;
+  absAwaDeg: number;
+  awsKnots: number;
+  boatSpeedKnots: number;
+  heelRad: number;
+  pitchRad: number;
+  rudderAngleRad: number;
+  totalEfficiency: number;
+  rig: RigState;
+  main: MainAeroState;
+  genoa: GenoaAeroState;
+  spinnaker: SpinnakerAeroState;
+  diagnostics: SailDiagnostic[];
+}
+
+export interface SailCapabilities {
+  hasMain: boolean;
+  hasGenoa: boolean;
+  spinnaker: SpinnakerType;
+  validPointsOfSail: PointOfSailDef[];
+  canTack: boolean;
+  canGybe: boolean;
+  minTwaDeg: number;
+  maxTwaDeg: number;
+}
+
+export function getSailCapabilities(state: Pick<AppState, 'mainUp' | 'foresail' | 'bowsprit'>): SailCapabilities {
+  const hasMain = state.mainUp;
+  const hasGenoa = state.foresail === 'genoa';
+  const spinnaker: SpinnakerType =
+    state.foresail === 'asym' || state.foresail === 'sym' || state.foresail === 'asym_pole'
+      ? state.foresail
+      : 'none';
+
+  if (spinnaker === 'asym') {
+    // Asym on bowsprit projects cleaner deeper than stemhead asym, still doesn't sail upwind or dead 180° run
+    const deepTwa = state.bowsprit ? 152 : 144;
+    return {
+      hasMain,
+      hasGenoa: false,
+      spinnaker,
+      canTack: false,
+      canGybe: true,
+      minTwaDeg: 72,
+      maxTwaDeg: state.bowsprit ? 160 : 152,
+      validPointsOfSail: [
+        { id: 'tight_reach', label: 'Tight Reach', twaDeg: 82, shortDesc: 'Tight tackline, flat luff' },
+        { id: 'beam_reach', label: 'Beam Reach', twaDeg: 102, shortDesc: 'Fast asymmetric reaching' },
+        { id: 'broad_reach', label: 'Broad Reach', twaDeg: 132, shortDesc: 'Optimal downwind VMG' },
+        { id: 'deep_reach', label: 'Deep Reach', twaDeg: deepTwa, shortDesc: 'Eased tackline, projected shoulders' },
+      ],
+    };
+  }
+
+  if (spinnaker === 'sym') {
+    return {
+      hasMain,
+      hasGenoa: false,
+      spinnaker,
+      canTack: false,
+      canGybe: true,
+      minTwaDeg: 85,
+      maxTwaDeg: 178,
+      validPointsOfSail: [
+        { id: 'beam_reach', label: 'Beam Reach', twaDeg: 95, shortDesc: 'Pole forward near forestay' },
+        { id: 'broad_reach', label: 'Broad Reach', twaDeg: 130, shortDesc: 'Pole squared ~45° aft' },
+        { id: 'deep_reach', label: 'Deep Reach', twaDeg: 155, shortDesc: 'Pole squared well aft' },
+        { id: 'dead_run', label: 'Dead Run', twaDeg: 174, shortDesc: 'Pole squared perpendicular to wind' },
+      ],
+    };
+  }
+
+  if (spinnaker === 'asym_pole') {
+    return {
+      hasMain,
+      hasGenoa: false,
+      spinnaker,
+      canTack: false,
+      canGybe: true,
+      minTwaDeg: 78,
+      maxTwaDeg: 174,
+      validPointsOfSail: [
+        { id: 'beam_reach', label: 'Beam Reach', twaDeg: 94, shortDesc: 'Pole forward, tackline snug' },
+        { id: 'broad_reach', label: 'Broad Reach', twaDeg: 130, shortDesc: 'Pole rotated windward' },
+        { id: 'deep_reach', label: 'Deep Reach', twaDeg: 154, shortDesc: 'Tack projected clear of main' },
+        { id: 'dead_run', label: 'Dead Run', twaDeg: 170, shortDesc: 'Pole squared aft for deep VMG' },
+      ],
+    };
+  }
+
+  // Upwind / white sails (Main + Genoa, Main Only, Genoa Only)
+  return {
+    hasMain,
+    hasGenoa,
+    spinnaker: 'none',
+    canTack: true,
+    canGybe: true,
+    minTwaDeg: 35,
+    maxTwaDeg: 176,
+    validPointsOfSail: [
+      { id: 'close_hauled', label: 'Close Hauled', twaDeg: hasMain && hasGenoa ? 42 : 45, shortDesc: 'Upwind beating' },
+      { id: 'close_reach', label: 'Close Reach', twaDeg: 62, shortDesc: 'Fast footing angle' },
+      { id: 'beam_reach', label: 'Beam Reach', twaDeg: 90, shortDesc: 'Wind abeam, max power' },
+      { id: 'broad_reach', label: 'Broad Reach', twaDeg: 130, shortDesc: 'Downwind reaching' },
+      { id: 'dead_run', label: 'Run', twaDeg: 168, shortDesc: 'Deep downwind' },
+    ],
+  };
+}
+
+export interface SliderMeta {
+  id: ControlLineId;
+  group: 'main' | 'genoa' | 'spinnaker';
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  leftLabel: string;
+  rightLabel: string;
+  effectHint: string;
+  color: string;
+}
+
+export const CONTROL_METADATA: Record<ControlLineId, SliderMeta> = {
+  mainSheet: {
+    id: 'mainSheet',
+    group: 'main',
+    label: 'Main Sheet',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased',
+    rightLabel: 'Trimmed',
+    effectHint: 'Controls boom angle & leech tension. Trimming pulls boom in and closes upper twist.',
+    color: '#38bdf8',
+  },
+  traveler: {
+    id: 'traveler',
+    group: 'main',
+    label: 'Traveler',
+    min: -1,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Leeward',
+    rightLabel: 'Windward',
+    effectHint: 'Moves boom athwartships without changing leech tension—ideal for upwind angle of attack.',
+    color: '#22d3ee',
+  },
+  mainCunningham: {
+    id: 'mainCunningham',
+    group: 'main',
+    label: 'Cunningham',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Slack',
+    rightLabel: 'Tight',
+    effectHint: 'Tensions lower luff, pulling draft forward, removing wrinkles & slightly opening upper leech.',
+    color: '#f59e0b',
+  },
+  mainHalyard: {
+    id: 'mainHalyard',
+    group: 'main',
+    label: 'Main Halyard',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased',
+    rightLabel: 'Hoisted',
+    effectHint: 'Sets hoist height and overall luff tension. Easing lets draft shift aft and creates luff wrinkles.',
+    color: '#fb923c',
+  },
+  outhaul: {
+    id: 'outhaul',
+    group: 'main',
+    label: 'Outhaul',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased (Full)',
+    rightLabel: 'Tight (Flat)',
+    effectHint: 'Tensions the foot along the boom, flattening the lower third of the mainsail.',
+    color: '#a78bfa',
+  },
+  boomVang: {
+    id: 'boomVang',
+    group: 'main',
+    label: 'Boom Vang',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Slack',
+    rightLabel: 'Tight',
+    effectHint: 'Pulls boom downward to control leech twist off the wind and induce lower mast bend.',
+    color: '#f43f5e',
+  },
+  leechLine: {
+    id: 'leechLine',
+    group: 'main',
+    label: 'Leech Line',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Slack',
+    rightLabel: 'Hooked',
+    effectHint: 'Stops leech flutter when snug; over-tightening hooks the leech to windward and stalls telltales.',
+    color: '#ec4899',
+  },
+  backstay: {
+    id: 'backstay',
+    group: 'main',
+    label: 'Backstay',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Slack',
+    rightLabel: 'Max Tension',
+    effectHint: 'Fractional rig: heavily bends mast to flatten main. Masthead rig: directly tensions forestay to flatten genoa entry.',
+    color: '#ef4444',
+  },
+  mastRake: {
+    id: 'mastRake',
+    group: 'main',
+    label: 'Mast Rake',
+    min: -1,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Forward',
+    rightLabel: 'Aft',
+    effectHint: 'Tilts the mast fore/aft, shifting the center of effort and altering rig balance & slot geometry.',
+    color: '#facc15',
+  },
+  jibSheet: {
+    id: 'jibSheet',
+    group: 'genoa',
+    label: 'Genoa Sheet',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased',
+    rightLabel: 'Trimmed',
+    effectHint: 'Controls headsail angle of attack and slot width with the mainsail.',
+    color: '#34d399',
+  },
+  jibCunningham: {
+    id: 'jibCunningham',
+    group: 'genoa',
+    label: 'Genoa Cunningham',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Slack',
+    rightLabel: 'Tight',
+    effectHint: 'Fine-tunes headsail luff tension to pull draft forward in puffs.',
+    color: '#fbbf24',
+  },
+  jibHalyard: {
+    id: 'jibHalyard',
+    group: 'genoa',
+    label: 'Genoa Halyard',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased',
+    rightLabel: 'Tight',
+    effectHint: 'Controls headsail hoist & luff tension. Tightening pulls draft forward and smooths luff scallops.',
+    color: '#fb923c',
+  },
+  jibCar: {
+    id: 'jibCar',
+    group: 'genoa',
+    label: 'Jib Car Position',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Aft (Open)',
+    rightLabel: 'Fwd (Closed)',
+    effectHint: 'Forward car pulls clew down (closes upper leech, deeper foot). Aft car flattens foot & opens twist.',
+    color: '#60a5fa',
+  },
+  genoaFurler: {
+    id: 'genoaFurler',
+    group: 'genoa',
+    label: 'Genoa Furler',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Full (0%)',
+    rightLabel: 'Furled (100%)',
+    effectHint: 'Rolls the headsail onto the forestay foil to reduce area & heel in heavy air; move jib car forward as you furl.',
+    color: '#38bdf8',
+  },
+  inhauler: {
+    id: 'inhauler',
+    group: 'genoa',
+    label: 'Inhauler',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Off',
+    rightLabel: 'Inboard',
+    effectHint: 'Pulls sheeting lead inboard for closer upwind pointing and a tighter slot.',
+    color: '#2dd4bf',
+  },
+  outhauler: {
+    id: 'outhauler',
+    group: 'genoa',
+    label: 'Outhauler (Barber)',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Off',
+    rightLabel: 'Outboard',
+    effectHint: 'Pulls sheeting lead outboard to the rail to open the leech and slot when reaching.',
+    color: '#c084fc',
+  },
+  spinSheet: {
+    id: 'spinSheet',
+    group: 'spinnaker',
+    label: 'Spinnaker Sheet',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased (Curl)',
+    rightLabel: 'Trimmed',
+    effectHint: 'Controls leeward clew. Ease until luff is just on the verge of curling; over-trimming chokes flow.',
+    color: '#4ade80',
+  },
+  spinGuy: {
+    id: 'spinGuy',
+    group: 'spinnaker',
+    label: 'Guy / Afterguy',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Fwd (Forestay)',
+    rightLabel: 'Squared Aft',
+    effectHint: 'Squares the spinnaker pole aft perpendicular to apparent wind, projecting the sail clear of main shadow.',
+    color: '#f87171',
+  },
+  spinTackLine: {
+    id: 'spinTackLine',
+    group: 'spinnaker',
+    label: 'Tack Line',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased (High)',
+    rightLabel: 'Trimmed Down',
+    effectHint: 'Trimmed down flattens luff for tighter reaching; eased lifts & projects shoulders windward downwind.',
+    color: '#38bdf8',
+  },
+  spinHalyard: {
+    id: 'spinHalyard',
+    group: 'spinnaker',
+    label: 'Spin Halyard',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased',
+    rightLabel: 'Full Hoist',
+    effectHint: 'Full hoist for tight reaching; easing slightly projects the head forward & clear of the mainsail.',
+    color: '#fb923c',
+  },
+  spinSnuffer: {
+    id: 'spinSnuffer',
+    group: 'spinnaker',
+    label: 'Snuffer Sock',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Open (Flying)',
+    rightLabel: 'Snuffed (Doused)',
+    effectHint: 'Slides the fiberglass mouth & fabric sleeve down over the kite from head to foot for controlled dousing & hoists.',
+    color: '#e2e8f0',
+  },
+  spinTwingSheet: {
+    id: 'spinTwingSheet',
+    group: 'spinnaker',
+    label: 'Sheet Twing / Tweaker',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Off (Open)',
+    rightLabel: 'Down (Closed)',
+    effectHint: 'Pulls active sheet down toward the rail, closing the leech and damping downwind roll.',
+    color: '#e879f9',
+  },
+  spinTwingGuy: {
+    id: 'spinTwingGuy',
+    group: 'spinnaker',
+    label: 'Guy Twing / Foreguy',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Off',
+    rightLabel: 'Down (Locked)',
+    effectHint: 'Holds the afterguy down to deck to stabilize the spinnaker pole and prevent skying.',
+    color: '#f472b6',
+  },
+  poleToppingLift: {
+    id: 'poleToppingLift',
+    group: 'spinnaker',
+    label: 'Pole Topping Lift',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Low Tip',
+    rightLabel: 'High Tip',
+    effectHint: 'Raises or lowers outer pole tip to level the clews and open/close the luff shoulders.',
+    color: '#facc15',
+  },
+  poleCar: {
+    id: 'poleCar',
+    group: 'spinnaker',
+    label: 'Pole Mast Car',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Low',
+    rightLabel: 'High',
+    effectHint: 'Adjusts inboard pole height on the mast track so the pole stays horizontal across wind angles.',
+    color: '#93c5fd',
+  },
+};

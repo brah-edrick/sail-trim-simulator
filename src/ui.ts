@@ -1,0 +1,688 @@
+import { computeIdealTrim, degToRad, radToDeg } from './physics';
+import {
+  ASYM_CUTS,
+  AppState,
+  AsymCutId,
+  CONTROL_METADATA,
+  CameraPreset,
+  ControlLineId,
+  ForesailType,
+  KiteHoistType,
+  MainReefLevel,
+  PhysicsOutput,
+  RigType,
+  SYM_CUTS,
+  SymCutId,
+  VisualToggles,
+  getSailCapabilities,
+} from './types';
+
+export interface UIActions {
+  onSelectCamera: (preset: CameraPreset) => void;
+  onStartManeuver: (type: 'tack' | 'gybe') => void;
+  onStateChanged: () => void;
+}
+
+export interface UIController {
+  rebuildControls: () => void;
+  syncTelemetry: (phys: PhysicsOutput) => void;
+  syncSlidersFromState: () => void;
+}
+
+export function initUI(state: AppState, actions: UIActions): UIController {
+  // DOM refs
+  const tackBadge = document.getElementById('tack-badge')!;
+  const valTwa = document.getElementById('val-twa')!;
+  const valAwa = document.getElementById('val-awa')!;
+  const valAws = document.getElementById('val-aws')!;
+  const valBsp = document.getElementById('val-bsp')!;
+  const valHeel = document.getElementById('val-heel')!;
+  const valEff = document.getElementById('val-eff')!;
+  const diagnosticsList = document.getElementById('diagnostics-list')!;
+  const calloutBox = document.getElementById('active-line-callout')!;
+  const calloutTitle = document.getElementById('callout-title')!;
+  const calloutDesc = document.getElementById('callout-desc')!;
+
+  const rigSummaryPill = document.getElementById('rig-summary-pill')!;
+  const rigSegBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#rig-type-seg .seg-btn'));
+  const btnBowsprit = document.getElementById('btn-bowsprit') as HTMLButtonElement;
+  const kiteHoistWrap = document.getElementById('kite-hoist-wrap')!;
+  const kiteHoistBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#kite-hoist-wrap .mini-seg'));
+  const btnMainToggle = document.getElementById('btn-main-toggle') as HTMLButtonElement;
+  const foresailBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#foresail-grid .plan-btn'));
+
+  const posButtonsEl = document.getElementById('pos-buttons')!;
+  const btnAutoTrim = document.getElementById('btn-auto-trim') as HTMLButtonElement;
+  const btnTack = document.getElementById('btn-tack') as HTMLButtonElement;
+  const btnGybe = document.getElementById('btn-gybe') as HTMLButtonElement;
+  const btnWing = document.getElementById('btn-wing') as HTMLButtonElement;
+  const maneuverStatus = document.getElementById('maneuver-status')!;
+  const windSlidersEl = document.getElementById('wind-sliders')!;
+  const controlsScrollEl = document.getElementById('controls-scroll')!;
+
+  const camBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-cam]'));
+  const toggleBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-toggle]'));
+
+  const sliderInputs = new Map<string, { input: HTMLInputElement; valEl: HTMLSpanElement }>();
+
+  // --- Wind Sliders (TWA & TWS) ---
+  function buildWindSliders() {
+    windSlidersEl.innerHTML = '';
+
+    // True Wind Angle slider (-178 Port .. +178 Starboard)
+    const twaRow = document.createElement('div');
+    twaRow.className = 'slider-row';
+    twaRow.innerHTML = `
+      <div class="slider-top">
+        <span class="slider-label-wrap"><span class="line-swatch" style="background:#38bdf8"></span>Wind Angle (TWA)</span>
+        <span class="slider-val" id="wind-twa-val">45° Stbd</span>
+      </div>
+      <input class="slider-input" id="wind-twa-input" type="range" min="-178" max="178" step="1" value="${state.signedTwaDeg}" style="--thumb-color:#38bdf8" />
+      <div class="slider-ends"><span>Port Run (-178°)</span><span>Bow (0°)</span><span>Stbd Run (+178°)</span></div>
+    `;
+    windSlidersEl.appendChild(twaRow);
+    const twaInput = twaRow.querySelector<HTMLInputElement>('#wind-twa-input')!;
+    const twaValEl = twaRow.querySelector<HTMLSpanElement>('#wind-twa-val')!;
+    twaInput.addEventListener('input', () => {
+      state.maneuver.active = false;
+      state.signedTwaDeg = parseFloat(twaInput.value);
+      if (Math.abs(state.signedTwaDeg) < 140) {
+        state.wingOnWing = false;
+      }
+      // Keep boat steady in world when manually dragging wind angle; shift world wind instead
+      state.worldWindFromRad = degToRad(state.signedTwaDeg) - state.boatHeadingRad;
+      updateWindSliderLabels();
+      updatePosActiveStates();
+      actions.onStateChanged();
+    });
+
+    // True Wind Speed slider (5..30 kt)
+    const twsRow = document.createElement('div');
+    twsRow.className = 'slider-row';
+    twsRow.innerHTML = `
+      <div class="slider-top">
+        <span class="slider-label-wrap"><span class="line-swatch" style="background:#f59e0b"></span>Wind Speed (TWS)</span>
+        <span class="slider-val" id="wind-tws-val">${state.twsKnots.toFixed(0)} kt</span>
+      </div>
+      <input class="slider-input" id="wind-tws-input" type="range" min="5" max="30" step="1" value="${state.twsKnots}" style="--thumb-color:#f59e0b" />
+      <div class="slider-ends"><span>Light (5 kt)</span><span>Fresh (15 kt)</span><span>Heavy (30 kt)</span></div>
+    `;
+    windSlidersEl.appendChild(twsRow);
+    const twsInput = twsRow.querySelector<HTMLInputElement>('#wind-tws-input')!;
+    const twsValEl = twsRow.querySelector<HTMLSpanElement>('#wind-tws-val')!;
+    twsInput.addEventListener('input', () => {
+      state.twsKnots = parseFloat(twsInput.value);
+      twsValEl.textContent = `${state.twsKnots.toFixed(0)} kt`;
+      actions.onStateChanged();
+    });
+
+    sliderInputs.set('__twa', { input: twaInput, valEl: twaValEl });
+    sliderInputs.set('__tws', { input: twsInput, valEl: twsValEl });
+    updateWindSliderLabels();
+  }
+
+  function updateWindSliderLabels() {
+    const twa = sliderInputs.get('__twa');
+    if (twa) {
+      twa.input.value = String(Math.round(state.signedTwaDeg));
+      const side = state.signedTwaDeg >= 0 ? 'Stbd' : 'Port';
+      twa.valEl.textContent = `${Math.abs(Math.round(state.signedTwaDeg))}° ${side}`;
+    }
+    const tws = sliderInputs.get('__tws');
+    if (tws) {
+      tws.input.value = String(Math.round(state.twsKnots));
+      tws.valEl.textContent = `${Math.round(state.twsKnots)} kt`;
+    }
+  }
+
+  // --- Rig, Bowsprit & Sail Combo Event Handlers ---
+  const ensureValidTwaForPlan = (autoTrim: boolean) => {
+    const caps = getSailCapabilities(state);
+    const sign = state.signedTwaDeg >= 0 ? 1 : -1;
+    const abs = Math.abs(state.signedTwaDeg);
+    if (abs < caps.minTwaDeg || abs > caps.maxTwaDeg) {
+      // Snap cleanly to the nearest valid point of sail!
+      let best = caps.validPointsOfSail[0];
+      let bestDist = Infinity;
+      for (const p of caps.validPointsOfSail) {
+        const d = Math.abs(p.twaDeg - abs);
+        if (d < bestDist) {
+          bestDist = d;
+          best = p;
+        }
+      }
+      state.signedTwaDeg = sign * best.twaDeg;
+      state.worldWindFromRad = degToRad(state.signedTwaDeg) - state.boatHeadingRad;
+    }
+    if (autoTrim) {
+      applyIdealTrim();
+    }
+  };
+
+  const applyIdealTrim = () => {
+    const ideal = computeIdealTrim(
+      state.rigType,
+      state.foresail,
+      state.bowsprit,
+      Math.abs(state.signedTwaDeg),
+      state.twsKnots
+    );
+    state.main = { ...ideal.main };
+    state.genoa = { ...ideal.genoa };
+    state.spinnaker = { ...ideal.spinnaker };
+    syncSlidersFromState();
+  };
+
+  for (const btn of rigSegBtns) {
+    btn.addEventListener('click', () => {
+      const rig = btn.dataset.rig as RigType;
+      if (state.rigType === rig) return;
+      state.rigType = rig;
+      if (rig === 'masthead') state.kiteHoist = 'masthead';
+      rebuildControls();
+      actions.onStateChanged();
+    });
+  }
+
+  btnBowsprit.addEventListener('click', () => {
+    state.bowsprit = !state.bowsprit;
+    ensureValidTwaForPlan(false);
+    rebuildControls();
+    actions.onStateChanged();
+  });
+
+  for (const btn of kiteHoistBtns) {
+    btn.addEventListener('click', () => {
+      state.kiteHoist = btn.dataset.hoist as KiteHoistType;
+      rebuildControls();
+      actions.onStateChanged();
+    });
+  }
+
+  btnMainToggle.addEventListener('click', () => {
+    if (state.mainUp && state.foresail === 'none') {
+      // Keep at least one sail hoisted
+      state.foresail = 'genoa';
+    }
+    state.mainUp = !state.mainUp;
+    if (!state.mainUp) state.wingOnWing = false;
+    ensureValidTwaForPlan(true);
+    rebuildControls();
+    actions.onStateChanged();
+  });
+
+  for (const btn of foresailBtns) {
+    btn.addEventListener('click', () => {
+      const nextFore = btn.dataset.fore as ForesailType;
+      state.foresail = nextFore;
+      if (nextFore !== 'genoa') state.wingOnWing = false;
+      if (nextFore === 'none' && !state.mainUp) {
+        state.mainUp = true;
+      }
+      // Automatically extend bowsprit if switching to Asym and bowsprit was off? Keep user choice, or enable nicely when coming from genoa
+      ensureValidTwaForPlan(true);
+      rebuildControls();
+      actions.onStateChanged();
+    });
+  }
+
+  btnAutoTrim.addEventListener('click', () => {
+    applyIdealTrim();
+    rebuildControls();
+    actions.onStateChanged();
+  });
+
+  btnTack.addEventListener('click', () => actions.onStartManeuver('tack'));
+  btnGybe.addEventListener('click', () => actions.onStartManeuver('gybe'));
+  btnWing.addEventListener('click', () => {
+    if (!state.mainUp || state.foresail !== 'genoa') return;
+    const next = !state.wingOnWing;
+    state.wingOnWing = next;
+    if (next && Math.abs(state.signedTwaDeg) < 150) {
+      // Snap cleanly to Run (170°) with ideal running trim so wing-on-wing works immediately!
+      state.maneuver.active = false;
+      const sign = state.signedTwaDeg >= 0 ? 1 : -1;
+      state.signedTwaDeg = sign * 170;
+      state.worldWindFromRad = degToRad(state.signedTwaDeg) - state.boatHeadingRad;
+      applyIdealTrim();
+      updateWindSliderLabels();
+    }
+    updatePosActiveStates();
+    rebuildControls();
+    actions.onStateChanged();
+  });
+
+  // Camera buttons
+  for (const btn of camBtns) {
+    btn.addEventListener('click', () => {
+      camBtns.forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      actions.onSelectCamera(btn.dataset.cam as CameraPreset);
+    });
+  }
+
+  // Visual toggles
+  for (const btn of toggleBtns) {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.toggle as keyof VisualToggles;
+      state.toggles[key] = !state.toggles[key];
+      btn.classList.toggle('active', state.toggles[key]);
+      actions.onStateChanged();
+    });
+  }
+
+  // --- Point of Sail Buttons (Context-filtered so invalid points of sail are NEVER shown!) ---
+  function rebuildPosButtons() {
+    const caps = getSailCapabilities(state);
+    posButtonsEl.innerHTML = '';
+    for (const pos of caps.validPointsOfSail) {
+      const btn = document.createElement('button');
+      btn.className = 'pos-btn';
+      btn.textContent = pos.label;
+      btn.title = `${pos.twaDeg}° TWA — ${pos.shortDesc}`;
+      btn.dataset.twa = String(pos.twaDeg);
+      btn.addEventListener('click', () => {
+        state.maneuver.active = false;
+        const sign = state.signedTwaDeg >= 0 ? 1 : -1;
+        state.signedTwaDeg = sign * pos.twaDeg;
+        if (pos.twaDeg < 145) {
+          state.wingOnWing = false;
+        }
+        state.worldWindFromRad = degToRad(state.signedTwaDeg) - state.boatHeadingRad;
+        // Auto-trim to ideal baseline for the snapped point of sail so the shape immediately demonstrates proper trim
+        applyIdealTrim();
+        updateWindSliderLabels();
+        updatePosActiveStates();
+        rebuildControls();
+        actions.onStateChanged();
+      });
+      posButtonsEl.appendChild(btn);
+    }
+    updatePosActiveStates();
+  }
+
+  function updatePosActiveStates() {
+    const abs = Math.abs(state.signedTwaDeg);
+    const btns = Array.from(posButtonsEl.querySelectorAll<HTMLButtonElement>('.pos-btn'));
+    for (const b of btns) {
+      const target = Number(b.dataset.twa);
+      b.classList.toggle('active', Math.abs(abs - target) <= 9);
+    }
+
+    const caps = getSailCapabilities(state);
+    const canTackNow = caps.canTack && abs <= 125 && !state.maneuver.active;
+    const canGybeNow = caps.canGybe && abs >= 75 && !state.maneuver.active;
+    const canShowWing = caps.hasMain && caps.hasGenoa;
+    btnWing.classList.toggle('hidden', !canShowWing);
+    btnWing.classList.toggle('active', canShowWing && state.wingOnWing && abs >= 140);
+    btnTack.disabled = !canTackNow;
+    btnTack.title = caps.canTack
+      ? abs > 125
+        ? 'Bearing too deep to tack — use Gybe instead'
+        : 'Tack bow through the wind to opposite tack'
+      : 'Cannot tack with a spinnaker hoisted — use Gybe';
+    btnGybe.disabled = !canGybeNow;
+    btnGybe.title =
+      abs < 75
+        ? 'Sailing upwind — use Tack instead (or bear away to reach/run to gybe)'
+        : 'Gybe stern through the wind to opposite tack';
+  }
+
+  // --- Highlight Callout Helpers ---
+  function setHighlight(id: ControlLineId | null) {
+    state.highlightedLine = id;
+    if (id) {
+      const meta = CONTROL_METADATA[id];
+      calloutTitle.textContent = meta.label;
+      calloutTitle.style.color = meta.color;
+      calloutDesc.textContent = meta.effectHint;
+      calloutBox.classList.remove('hidden');
+    } else {
+      calloutBox.classList.add('hidden');
+    }
+  }
+
+  // --- Slider Builder Helper ---
+  function appendControlSlider(
+    parent: HTMLElement,
+    id: ControlLineId,
+    value: number,
+    onChange: (v: number) => void,
+    disabled = false
+  ) {
+    const meta = CONTROL_METADATA[id];
+    const row = document.createElement('div');
+    row.className = `slider-row${disabled ? ' disabled' : ''}`;
+
+    const formatVal = (v: number): string => {
+      if (id === 'traveler') {
+        if (Math.abs(v) < 0.04) return 'Center';
+        return v > 0 ? `+${Math.round(v * 100)}% Wind` : `${Math.round(v * 100)}% Lee`;
+      }
+      if (id === 'mastRake') {
+        const deg = 1.8 + v * 4.5;
+        return `${deg.toFixed(1)}° Aft`;
+      }
+      return `${Math.round(v * 100)}%`;
+    };
+
+    row.innerHTML = `
+      <div class="slider-top">
+        <span class="slider-label-wrap">
+          <span class="line-swatch" style="background:${meta.color}"></span>
+          ${meta.label}
+        </span>
+        <span class="slider-val">${formatVal(value)}</span>
+      </div>
+      <input class="slider-input" type="range" min="${meta.min}" max="${meta.max}" step="${meta.step}" value="${value}" ${disabled ? 'disabled' : ''} style="--thumb-color:${meta.color}" />
+      <div class="slider-ends"><span>${meta.leftLabel}</span><span>${meta.rightLabel}</span></div>
+    `;
+
+    const input = row.querySelector<HTMLInputElement>('input')!;
+    const valEl = row.querySelector<HTMLSpanElement>('.slider-val')!;
+
+    row.addEventListener('mouseenter', () => setHighlight(id));
+    row.addEventListener('mouseleave', () => {
+      if (document.activeElement !== input) setHighlight(null);
+    });
+    input.addEventListener('focus', () => setHighlight(id));
+    input.addEventListener('blur', () => setHighlight(null));
+    input.addEventListener('input', () => {
+      const num = parseFloat(input.value);
+      onChange(num);
+      valEl.textContent = formatVal(num);
+      setHighlight(id);
+      actions.onStateChanged();
+    });
+
+    parent.appendChild(row);
+    sliderInputs.set(id, { input, valEl });
+  }
+
+  // --- Rebuild Control Panel Groups for Current Rig & Sails ---
+  function rebuildControls() {
+    const caps = getSailCapabilities(state);
+
+    // Sync top buttons
+    rigSegBtns.forEach((b) => b.classList.toggle('active', b.dataset.rig === state.rigType));
+    btnBowsprit.classList.toggle('active', state.bowsprit);
+    btnMainToggle.classList.toggle('active', state.mainUp);
+    foresailBtns.forEach((b) => b.classList.toggle('active', b.dataset.fore === state.foresail));
+
+    const showKiteHoist = caps.spinnaker !== 'none' && state.rigType === 'fractional';
+    kiteHoistWrap.classList.toggle('hidden', !showKiteHoist);
+    kiteHoistBtns.forEach((b) => b.classList.toggle('active', b.dataset.hoist === state.kiteHoist));
+
+    rigSummaryPill.textContent =
+      (state.rigType === 'fractional' ? '7/8 Fractional' : 'Masthead') +
+      (state.bowsprit ? ' + Sprit' : '');
+
+    rebuildPosButtons();
+
+    // Keep wind sliders keys while resetting control line slider refs
+    const twaRef = sliderInputs.get('__twa');
+    const twsRef = sliderInputs.get('__tws');
+    sliderInputs.clear();
+    if (twaRef) sliderInputs.set('__twa', twaRef);
+    if (twsRef) sliderInputs.set('__tws', twsRef);
+
+    controlsScrollEl.innerHTML = '';
+
+    // 1. Mainsail & Standing Rig Group
+    const mainGroup = document.createElement('div');
+    mainGroup.className = 'control-group';
+    mainGroup.innerHTML = `<div class="group-title"><span>${caps.hasMain ? 'Mainsail & Rig Controls' : 'Standing Rig Controls'}</span></div>`;
+
+    if (caps.hasMain) {
+      // Reefing selector (Full / Reef 1 / Reef 2)
+      const reefRow = document.createElement('div');
+      reefRow.className = 'sub-selector-row';
+      reefRow.innerHTML = `
+        <span class="sub-selector-label">Reefing</span>
+        <div class="sub-seg-group">
+          <button class="sub-seg-btn ${state.mainReef === 0 ? 'active' : ''}" data-reef="0">Full</button>
+          <button class="sub-seg-btn ${state.mainReef === 1 ? 'active' : ''}" data-reef="1">Reef 1</button>
+          <button class="sub-seg-btn ${state.mainReef === 2 ? 'active' : ''}" data-reef="2">Reef 2</button>
+        </div>
+      `;
+      reefRow.querySelectorAll<HTMLButtonElement>('[data-reef]').forEach((b) => {
+        b.addEventListener('click', () => {
+          state.mainReef = Number(b.dataset.reef) as MainReefLevel;
+          rebuildControls();
+          actions.onStateChanged();
+        });
+      });
+      mainGroup.appendChild(reefRow);
+
+      appendControlSlider(mainGroup, 'mainSheet', state.main.mainSheet, (v) => (state.main.mainSheet = v));
+      appendControlSlider(mainGroup, 'traveler', state.main.traveler, (v) => (state.main.traveler = v));
+      appendControlSlider(mainGroup, 'mainCunningham', state.main.mainCunningham, (v) => (state.main.mainCunningham = v));
+      appendControlSlider(mainGroup, 'mainHalyard', state.main.mainHalyard, (v) => (state.main.mainHalyard = v));
+      appendControlSlider(mainGroup, 'outhaul', state.main.outhaul, (v) => (state.main.outhaul = v));
+      appendControlSlider(mainGroup, 'boomVang', state.main.boomVang, (v) => (state.main.boomVang = v));
+      appendControlSlider(mainGroup, 'leechLine', state.main.leechLine, (v) => (state.main.leechLine = v));
+    }
+    appendControlSlider(mainGroup, 'backstay', state.main.backstay, (v) => (state.main.backstay = v));
+    appendControlSlider(mainGroup, 'mastRake', state.main.mastRake, (v) => (state.main.mastRake = v));
+    controlsScrollEl.appendChild(mainGroup);
+
+    // 2. Genoa / Headsail Group
+    if (caps.hasGenoa) {
+      const genoaGroup = document.createElement('div');
+      genoaGroup.className = 'control-group';
+      genoaGroup.innerHTML = `<div class="group-title"><span>Genoa / Headsail Controls</span></div>`;
+
+      appendControlSlider(genoaGroup, 'genoaFurler', state.genoa.furlAmount, (v) => (state.genoa.furlAmount = v));
+      appendControlSlider(genoaGroup, 'jibSheet', state.genoa.jibSheet, (v) => (state.genoa.jibSheet = v));
+      appendControlSlider(genoaGroup, 'jibCar', state.genoa.jibCar, (v) => (state.genoa.jibCar = v));
+      appendControlSlider(genoaGroup, 'jibHalyard', state.genoa.jibHalyard, (v) => (state.genoa.jibHalyard = v));
+      appendControlSlider(genoaGroup, 'jibCunningham', state.genoa.jibCunningham, (v) => (state.genoa.jibCunningham = v));
+
+      // Optional Inhauler toggle + slider
+      const inLabel = document.createElement('label');
+      inLabel.className = 'optional-toggle-row';
+      inLabel.innerHTML = `<input type="checkbox" ${state.genoa.useInhauler ? 'checked' : ''}/> Enable Inhauler`;
+      inLabel.querySelector('input')!.addEventListener('change', (e) => {
+        state.genoa.useInhauler = (e.target as HTMLInputElement).checked;
+        if (state.genoa.useInhauler) {
+          state.genoa.useOuthauler = false;
+          if (state.genoa.inhauler < 0.05) state.genoa.inhauler = 0.45;
+        }
+        rebuildControls();
+        actions.onStateChanged();
+      });
+      genoaGroup.appendChild(inLabel);
+      appendControlSlider(
+        genoaGroup,
+        'inhauler',
+        state.genoa.inhauler,
+        (v) => (state.genoa.inhauler = v),
+        !state.genoa.useInhauler
+      );
+
+      // Optional Outhauler / Barber hauler toggle + slider
+      const outLabel = document.createElement('label');
+      outLabel.className = 'optional-toggle-row';
+      outLabel.innerHTML = `<input type="checkbox" ${state.genoa.useOuthauler ? 'checked' : ''}/> Enable Outhauler (Barber Hauler)`;
+      outLabel.querySelector('input')!.addEventListener('change', (e) => {
+        state.genoa.useOuthauler = (e.target as HTMLInputElement).checked;
+        if (state.genoa.useOuthauler) {
+          state.genoa.useInhauler = false;
+          if (state.genoa.outhauler < 0.05) state.genoa.outhauler = 0.55;
+        }
+        rebuildControls();
+        actions.onStateChanged();
+      });
+      genoaGroup.appendChild(outLabel);
+      appendControlSlider(
+        genoaGroup,
+        'outhauler',
+        state.genoa.outhauler,
+        (v) => (state.genoa.outhauler = v),
+        !state.genoa.useOuthauler
+      );
+
+      controlsScrollEl.appendChild(genoaGroup);
+    }
+
+    // 3. Spinnaker Group (Adapts lines + A1-A4 / S1-S4 cut selector + Snuffer Sock!)
+    if (caps.spinnaker !== 'none') {
+      const spinGroup = document.createElement('div');
+      spinGroup.className = 'control-group';
+      const titleMap = {
+        asym: state.bowsprit ? 'Asymmetric Spinnaker (Bowsprit)' : 'Asymmetric Spinnaker (Stemhead)',
+        sym: 'Symmetric Spinnaker (Pole)',
+        asym_pole: 'Asymmetric on Spinnaker Pole',
+      } as const;
+      const isSym = caps.spinnaker === 'sym';
+      const cuts = isSym ? Object.values(SYM_CUTS) : Object.values(ASYM_CUTS);
+      const activeCutId = isSym ? state.symCut : state.asymCut;
+
+      spinGroup.innerHTML = `<div class="group-title"><span>${titleMap[caps.spinnaker]}</span></div>`;
+
+      // A1-A4 / S1-S4 Sail Cut Selector with live cloth color dots
+      const cutRow = document.createElement('div');
+      cutRow.className = 'cut-grid';
+      for (const cut of cuts) {
+        const btn = document.createElement('button');
+        btn.className = `cut-btn ${cut.id === activeCutId ? 'active' : ''}`;
+        btn.title = `${cut.label}: ${cut.shortDesc} (Sweet spot ${cut.idealMinTwa}°–${cut.idealMaxTwa}° TWA)`;
+        btn.innerHTML = `<span class="cut-swatch" style="background:linear-gradient(135deg,${cut.colors[0]},${cut.colors[1]})"></span><span>${cut.id}</span>`;
+        btn.addEventListener('click', () => {
+          if (isSym) {
+            state.symCut = cut.id as SymCutId;
+          } else {
+            state.asymCut = cut.id as AsymCutId;
+          }
+          rebuildControls();
+          actions.onStateChanged();
+        });
+        cutRow.appendChild(btn);
+      }
+      spinGroup.appendChild(cutRow);
+
+      const cutDescEl = document.createElement('div');
+      cutDescEl.className = 'cut-desc';
+      const activeSpec = isSym ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
+      cutDescEl.textContent = `${activeSpec.label} — ${activeSpec.shortDesc}`;
+      spinGroup.appendChild(cutDescEl);
+
+      appendControlSlider(spinGroup, 'spinSnuffer', state.spinnaker.snufferSock, (v) => (state.spinnaker.snufferSock = v));
+      appendControlSlider(spinGroup, 'spinSheet', state.spinnaker.spinSheet, (v) => (state.spinnaker.spinSheet = v));
+
+      if (caps.spinnaker === 'sym' || caps.spinnaker === 'asym_pole') {
+        appendControlSlider(spinGroup, 'spinGuy', state.spinnaker.spinGuy, (v) => (state.spinnaker.spinGuy = v));
+      }
+      if (caps.spinnaker === 'asym' || caps.spinnaker === 'asym_pole') {
+        appendControlSlider(spinGroup, 'spinTackLine', state.spinnaker.spinTackLine, (v) => (state.spinnaker.spinTackLine = v));
+      }
+
+      appendControlSlider(spinGroup, 'spinHalyard', state.spinnaker.spinHalyard, (v) => (state.spinnaker.spinHalyard = v));
+      appendControlSlider(spinGroup, 'spinTwingSheet', state.spinnaker.spinTwingSheet, (v) => (state.spinnaker.spinTwingSheet = v));
+
+      if (caps.spinnaker === 'sym' || caps.spinnaker === 'asym_pole') {
+        appendControlSlider(spinGroup, 'spinTwingGuy', state.spinnaker.spinTwingGuy, (v) => (state.spinnaker.spinTwingGuy = v));
+        appendControlSlider(spinGroup, 'poleToppingLift', state.spinnaker.poleToppingLift, (v) => (state.spinnaker.poleToppingLift = v));
+        appendControlSlider(spinGroup, 'poleCar', state.spinnaker.poleCar, (v) => (state.spinnaker.poleCar = v));
+      }
+
+      controlsScrollEl.appendChild(spinGroup);
+    }
+  }
+
+  function syncSlidersFromState() {
+    updateWindSliderLabels();
+    const mapVals: Partial<Record<ControlLineId, number>> = {
+      mainSheet: state.main.mainSheet,
+      traveler: state.main.traveler,
+      mainCunningham: state.main.mainCunningham,
+      mainHalyard: state.main.mainHalyard,
+      outhaul: state.main.outhaul,
+      boomVang: state.main.boomVang,
+      leechLine: state.main.leechLine,
+      backstay: state.main.backstay,
+      mastRake: state.main.mastRake,
+      jibSheet: state.genoa.jibSheet,
+      jibCunningham: state.genoa.jibCunningham,
+      jibHalyard: state.genoa.jibHalyard,
+      jibCar: state.genoa.jibCar,
+      genoaFurler: state.genoa.furlAmount,
+      inhauler: state.genoa.inhauler,
+      outhauler: state.genoa.outhauler,
+      spinSheet: state.spinnaker.spinSheet,
+      spinGuy: state.spinnaker.spinGuy,
+      spinTackLine: state.spinnaker.spinTackLine,
+      spinHalyard: state.spinnaker.spinHalyard,
+      spinSnuffer: state.spinnaker.snufferSock,
+      spinTwingSheet: state.spinnaker.spinTwingSheet,
+      spinTwingGuy: state.spinnaker.spinTwingGuy,
+      poleToppingLift: state.spinnaker.poleToppingLift,
+      poleCar: state.spinnaker.poleCar,
+    };
+
+    for (const [id, val] of Object.entries(mapVals)) {
+      const ref = sliderInputs.get(id);
+      if (!ref || val === undefined) continue;
+      ref.input.value = String(val);
+      if (id === 'traveler') {
+        ref.valEl.textContent =
+          Math.abs(val) < 0.04 ? 'Center' : val > 0 ? `+${Math.round(val * 100)}% Wind` : `${Math.round(val * 100)}% Lee`;
+      } else if (id === 'mastRake') {
+        ref.valEl.textContent = `${(1.8 + val * 4.5).toFixed(1)}° Aft`;
+      } else {
+        ref.valEl.textContent = `${Math.round(val * 100)}%`;
+      }
+    }
+  }
+
+  let lastDiagHash = '';
+
+  function syncTelemetry(phys: PhysicsOutput) {
+    // Tack badge
+    const isStbd = phys.tackSign === 1;
+    tackBadge.textContent = isStbd ? 'STBD TACK' : 'PORT TACK';
+    tackBadge.className = `badge ${isStbd ? 'badge-starboard' : 'badge-port'}`;
+
+    valTwa.textContent = `${Math.round(phys.absTwaDeg)}°`;
+    valAwa.textContent = `${Math.round(phys.absAwaDeg)}°`;
+    valAws.textContent = `${phys.awsKnots.toFixed(1)} kt`;
+    valBsp.textContent = `${phys.boatSpeedKnots.toFixed(1)} kt`;
+    valHeel.textContent = `${Math.round(Math.abs(radToDeg(phys.heelRad)))}°`;
+
+    const effPct = Math.round(phys.totalEfficiency * 100);
+    valEff.textContent = `${effPct}%`;
+    valEff.className = `metric-value ${effPct >= 82 ? 'good' : effPct >= 60 ? 'warn' : 'alert'}`;
+
+    if (state.maneuver.active) {
+      maneuverStatus.textContent = state.maneuver.type === 'tack' ? 'Tacking...' : 'Gybing...';
+      updateWindSliderLabels();
+      updatePosActiveStates();
+    } else if (maneuverStatus.textContent) {
+      maneuverStatus.textContent = '';
+      updatePosActiveStates();
+    }
+
+    // Only rebuild diagnostics DOM when text changes
+    const diagHash = phys.diagnostics.map((d) => `${d.sail}|${d.status}|${d.summary}|${d.metrics}`).join(';;');
+    if (diagHash !== lastDiagHash) {
+      lastDiagHash = diagHash;
+      diagnosticsList.innerHTML = phys.diagnostics
+        .map(
+          (d) => `
+        <div class="diag-item ${d.status}">
+          <div class="diag-top">
+            <span class="diag-sail">${d.sail}</span>
+            <span class="diag-metrics">${d.metrics}</span>
+          </div>
+          <div class="diag-summary">${d.summary}</div>
+        </div>`
+        )
+        .join('');
+    }
+  }
+
+  buildWindSliders();
+  rebuildControls();
+
+  return { rebuildControls, syncTelemetry, syncSlidersFromState };
+}

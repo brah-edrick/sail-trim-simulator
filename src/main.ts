@@ -1,0 +1,243 @@
+import './styles.css';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { createInitialState, degToRad, radToDeg, solvePhysics, wrapAngleRad } from './physics';
+import { createBoatScene } from './scene/boat';
+import { createControlLinesVisualizer } from './scene/controlLines';
+import { createEnvironment } from './scene/environment';
+import { createSailsScene } from './scene/sails';
+import { createTelltalesAndFlow } from './scene/telltales';
+import { CameraPreset, getSailCapabilities } from './types';
+import { initUI } from './ui';
+
+const container = document.getElementById('viewport')!;
+const state = createInitialState();
+
+// --- Three.js Renderer, Scene, Camera ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.06;
+container.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.15, 320);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.07;
+controls.maxPolarAngle = Math.PI * 0.495;
+controls.minDistance = 4.5;
+controls.maxDistance = 48;
+
+// Build modular 3D subsystems
+const env = createEnvironment(scene);
+const boat = createBoatScene();
+const sails = createSailsScene();
+const controlLines = createControlLinesVisualizer();
+const telltales = createTelltalesAndFlow();
+
+// Attach sails, control lines, and telltales inside the heeled hullGroup!
+boat.hullGroup.add(sails.group);
+boat.hullGroup.add(controlLines.group);
+boat.hullGroup.add(telltales.group);
+scene.add(boat.root);
+
+// --- Camera Presets (Computed in boat-relative frame then rotated by current boat heading!) ---
+interface CamTarget {
+  active: boolean;
+  pos: THREE.Vector3;
+  lookAt: THREE.Vector3;
+}
+
+const camTransition: CamTarget = {
+  active: false,
+  pos: new THREE.Vector3(14, 9.5, 13),
+  lookAt: new THREE.Vector3(0, 5.2, 0),
+};
+
+function setCameraPreset(preset: CameraPreset, instant = false) {
+  const lee = state.signedTwaDeg >= 0 ? -1 : 1;
+  let localPos: THREE.Vector3;
+  let localLook: THREE.Vector3;
+
+  switch (preset) {
+    case 'quarter':
+      localPos = new THREE.Vector3(lee * 14.5, 8.8, 13.5);
+      localLook = new THREE.Vector3(0, 5.4, -0.5);
+      break;
+    case 'leech':
+      // Classic sailmaker view looking straight up the leech & draft stripes from aft!
+      localPos = new THREE.Vector3(lee * 5.2, 4.2, 13.8);
+      localLook = new THREE.Vector3(lee * 0.8, 6.8, -0.8);
+      break;
+    case 'top':
+      // Bird's-eye masthead view — best view in sailing to inspect draft stripes, camber & slot!
+      localPos = new THREE.Vector3(lee * 1.2, 27.5, 2.2);
+      localLook = new THREE.Vector3(0, 4.0, -0.8);
+      break;
+    case 'bow':
+      // Looking aft from forward leeward bow at headsail/spinnaker entry & slot!
+      localPos = new THREE.Vector3(lee * 10.5, 6.2, -14.5);
+      localLook = new THREE.Vector3(0, 5.8, -0.5);
+      break;
+    case 'helm':
+      // Helmsman cockpit perspective looking forward at telltales & draft!
+      localPos = new THREE.Vector3(-lee * 0.9, 2.8, 5.6);
+      localLook = new THREE.Vector3(lee * 1.2, 6.2, -4.5);
+      break;
+  }
+
+  // Rotate local camera coordinates by current boatHeadingRad around Y
+  const rot = new THREE.Euler(0, state.boatHeadingRad, 0);
+  localPos.applyEuler(rot);
+  localLook.applyEuler(rot);
+
+  if (instant) {
+    camera.position.copy(localPos);
+    controls.target.copy(localLook);
+    controls.update();
+    camTransition.active = false;
+  } else {
+    camTransition.pos.copy(localPos);
+    camTransition.lookAt.copy(localLook);
+    camTransition.active = true;
+  }
+}
+
+// Cancel smooth camera lerp immediately if user grabs OrbitControls
+controls.addEventListener('start', () => {
+  camTransition.active = false;
+});
+
+setCameraPreset('quarter', true);
+
+// --- Tack & Gybe Maneuver Engine ---
+function startManeuver(type: 'tack' | 'gybe') {
+  if (state.maneuver.active) return;
+  const caps = getSailCapabilities(state);
+  const absTwa = Math.abs(state.signedTwaDeg);
+  if (type === 'tack' && (!caps.canTack || absTwa > 125)) return;
+  if (type === 'gybe' && (!caps.canGybe || absTwa < 75)) return;
+
+  const startTwa = state.signedTwaDeg;
+  const targetTwa = -startTwa;
+
+  // World wind stays FIXED during the turn!
+  // Recall: worldWindFrom = signedTwa - boatHeading  =>  boatHeading = signedTwa - worldWindFrom
+  const worldWind = degToRad(startTwa) - state.boatHeadingRad;
+  const startHeading = state.boatHeadingRad;
+
+  // Compute signed deltaTwa through 0° (for Tack) or through ±180° (for Gybe)!
+  let deltaTwaRad: number;
+  if (type === 'tack') {
+    // Turn bow through 0°: e.g., +45° -> 0° -> -45° => deltaTwa = -90°
+    deltaTwaRad = degToRad(targetTwa - startTwa);
+  } else {
+    // Turn stern through 180°:
+    // e.g. +135° -> +180° (-180°) -> -135° => deltaTwa = +90°!
+    // e.g. -135° -> -180° (+180°) -> +135° => deltaTwa = -90°!
+    deltaTwaRad =
+      startTwa >= 0
+        ? degToRad(360 - 2 * startTwa)
+        : degToRad(-(360 + 2 * startTwa));
+  }
+
+  state.maneuver = {
+    active: true,
+    type,
+    progress: 0,
+    duration: type === 'tack' ? 3.8 : 4.6,
+    startHeadingRad: startHeading,
+    targetHeadingRad: startHeading + deltaTwaRad,
+    worldWindFromRad: worldWind,
+    startTwaDeg: startTwa,
+    targetTwaDeg: targetTwa,
+  };
+}
+
+function stepManeuver(dt: number) {
+  const m = state.maneuver;
+  if (!m.active) return;
+
+  m.progress = Math.min(1, m.progress + dt / m.duration);
+  // Smooth ease-in-out cubic
+  const t = m.progress < 0.5 ? 4 * m.progress * m.progress * m.progress : 1 - Math.pow(-2 * m.progress + 2, 3) / 2;
+
+  const currentHeading = m.startHeadingRad + (m.targetHeadingRad - m.startHeadingRad) * t;
+  state.boatHeadingRad = currentHeading;
+  state.worldWindFromRad = m.worldWindFromRad;
+
+  // Derive signedTwa from fixed worldWindFrom + rotating boatHeading:
+  // signedTwa = wrap(worldWindFrom + boatHeading)
+  const signedTwaRad = wrapAngleRad(m.worldWindFromRad + currentHeading);
+  state.signedTwaDeg = radToDeg(signedTwaRad);
+
+  if (m.progress >= 1) {
+    m.active = false;
+    state.signedTwaDeg = m.targetTwaDeg;
+    state.boatHeadingRad = wrapAngleRad(m.targetHeadingRad);
+    state.worldWindFromRad = degToRad(state.signedTwaDeg) - state.boatHeadingRad;
+  }
+}
+
+// --- Initialize UI ---
+const ui = initUI(state, {
+  onSelectCamera: (preset) => setCameraPreset(preset, false),
+  onStartManeuver: (type) => startManeuver(type),
+  onStateChanged: () => {},
+});
+
+// Resize handling
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// --- Main Animation Loop ---
+const clock = new THREE.Clock();
+let elapsed = 0;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+
+  // 1. Advance Tack/Gybe animation if active
+  stepManeuver(dt);
+
+  // 2. Solve physics & sail shapes
+  const phys = solvePhysics(state, elapsed);
+
+  // 3. Apply boat world heading & update all 3D visualizers
+  boat.root.rotation.y = state.boatHeadingRad;
+  boat.update(phys);
+  sails.update(state, phys, boat, elapsed);
+  controlLines.update(state, phys, boat, elapsed);
+  telltales.update(state, phys, sails, elapsed);
+  env.update(state, phys, dt, elapsed);
+
+  // 4. Smooth camera preset transitions
+  if (camTransition.active) {
+    camera.position.lerp(camTransition.pos, Math.min(1, dt * 5.2));
+    controls.target.lerp(camTransition.lookAt, Math.min(1, dt * 5.2));
+    if (
+      camera.position.distanceTo(camTransition.pos) < 0.05 &&
+      controls.target.distanceTo(camTransition.lookAt) < 0.05
+    ) {
+      camTransition.active = false;
+    }
+  }
+  controls.update();
+
+  // 5. Sync HUD telemetry
+  ui.syncTelemetry(phys);
+
+  renderer.render(scene, camera);
+}
+
+animate();

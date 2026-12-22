@@ -1,0 +1,1590 @@
+import {
+  ASYM_CUTS,
+  AppState,
+  ForesailType,
+  GenoaAeroState,
+  KiteCutSpec,
+  MainAeroState,
+  PhysicsOutput,
+  RigState,
+  RigType,
+  SYM_CUTS,
+  SailDiagnostic,
+  SpinnakerAeroState,
+  getSailCapabilities,
+} from './types';
+
+export const BOAT_DIMS = {
+  bowZ: -5.65,
+  sternZ: 5.45,
+  maxBeamHalf: 1.82,
+  deckY: 1.06,
+  mastBaseZ: -0.75,
+  mastBaseY: 1.15,
+  mastHeight: 13.6,
+  gooseneckT: 0.085,
+  toppingLiftMastT: 0.62,
+  boomLength: 4.55,
+  boomSheetAttachT: 0.75,
+  boomVangAttachT: 0.30,
+  travelerZ: 2.68,
+  travelerY: 0.98,
+  travelerHalfSpan: 1.12,
+  forestayDeckZ: -5.52,
+  forestayDeckY: 1.32,
+  bowspritLength: 1.95,
+  jibTrackX: 1.18,
+  jibTrackY: 1.08,
+  jibTrackFwdZ: -1.15,
+  jibTrackAftZ: 1.55,
+  inhaulerX: 0.44,
+  inhaulerY: 1.34,
+  inhaulerZ: -0.20,
+  outhaulerX: 1.76,
+  outhaulerY: 1.09,
+  outhaulerZ: 0.25,
+  poleLength: 4.55,          // Fixed spinnaker pole length (~0.95 × J of 4.77m foredeck)
+  whiskerPoleLength: 4.35,   // Fixed whisker pole length (~0.91 × J of 4.77m foredeck)
+  whiskerPoleInboardY: 2.60, // Mast ring height for whisker pole
+  poleTrackMinY: 2.05,
+  poleTrackMaxY: 4.45,
+  twingDeckX: 1.72,
+  twingDeckY: 1.06,
+  twingDeckZ: 0.85,
+  sternBlockX: 1.38,
+  sternBlockY: 0.98,
+  sternBlockZ: 5.10,
+  shroudChainplateX: 1.68,
+  shroudChainplateY: 1.06,
+  shroudChainplateZOffset: 0.55,
+  spreaders: [
+    { t: 0.34, span: 1.52, sweep: 0.34, yLift: 0.14 },
+    { t: 0.65, span: 1.15, sweep: 0.26, yLift: 0.14 },
+  ],
+} as const;
+
+export function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function degToRad(deg: number): number {
+  return (deg * Math.PI) / 180;
+}
+
+export function radToDeg(rad: number): number {
+  return (rad * 180) / Math.PI;
+}
+
+export function getMainClewT(outhaul: number, footScale = 1): number {
+  return (0.98 - (1 - clamp(outhaul, 0, 1)) * 0.085) * clamp(footScale, 0.55, 1);
+}
+
+/**
+ * Computes the maximum azimuth angle (radians from aft +Z toward leeward)
+ * before hitting the leeward shrouds or swept-back spreaders at height `y`.
+ */
+export function getRigBarrierAzimuthRad(rig: RigState, y: number, mastZAtY: number): number {
+  const sp0 = BOAT_DIMS.spreaders[0];
+  const sp1 = BOAT_DIMS.spreaders[1];
+
+  const p0x = BOAT_DIMS.shroudChainplateX;
+  const p0y = BOAT_DIMS.shroudChainplateY;
+  const p0z = BOAT_DIMS.mastBaseZ + BOAT_DIMS.shroudChainplateZOffset;
+
+  const r0 = getMastPoint(rig, sp0.t);
+  const p1x = sp0.span;
+  const p1y = r0[1] + sp0.yLift;
+  const p1z = r0[2] + sp0.sweep;
+
+  const r1 = getMastPoint(rig, sp1.t);
+  const p2x = sp1.span;
+  const p2y = r1[1] + sp1.yLift;
+  const p2z = r1[2] + sp1.sweep;
+
+  const topT = Math.min(0.97, rig.forestayMastT + 0.02);
+  const rTop = getMastPoint(rig, topT);
+  const p3x = 0.06;
+  const p3y = rTop[1];
+  const p3z = rTop[2];
+
+  // Above shroud attachment there are no shrouds; still prevent sail folding forward of mast
+  if (y >= p3y) {
+    return degToRad(84);
+  }
+
+  // Piecewise linear cap shroud position (sx, sz) at height y
+  let capX: number;
+  let capZ: number;
+  if (y <= p1y) {
+    const f = clamp((y - p0y) / Math.max(0.01, p1y - p0y), 0, 1);
+    capX = lerp(p0x, p1x, f);
+    capZ = lerp(p0z, p1z, f);
+  } else if (y <= p2y) {
+    const f = clamp((y - p1y) / Math.max(0.01, p2y - p1y), 0, 1);
+    capX = lerp(p1x, p2x, f);
+    capZ = lerp(p1z, p2z, f);
+  } else {
+    const f = clamp((y - p2y) / Math.max(0.01, p3y - p2y), 0, 1);
+    capX = lerp(p2x, p3x, f);
+    capZ = lerp(p2z, p3z, f);
+  }
+
+  // Cap shroud azimuth from mast centerline at height y
+  let minAz = Math.atan2(Math.max(0.05, capX), Math.max(0.04, capZ - mastZAtY));
+
+  // Lower shroud runs from chainplate (p0) to lower spreader root (r0)
+  if (y <= r0[1] && r0[1] > p0y + 0.05) {
+    const fLow = clamp((y - p0y) / (r0[1] - p0y), 0, 1);
+    const lowX = lerp(p0x, 0.06, fLow);
+    const lowZ = lerp(p0z, r0[2], fLow);
+    if (lowX > 0.14) {
+      const lowAz = Math.atan2(lowX, Math.max(0.04, lowZ - mastZAtY));
+      minAz = Math.min(minAz, lowAz);
+    }
+  }
+
+  // Smoothly blend toward 74 deg near the very top cap shroud attachment where cap shroud meets mast
+  if (y > p2y) {
+    const topBlend = clamp((y - p2y) / Math.max(0.1, p3y - p2y), 0, 1);
+    minAz = lerp(minAz, Math.max(minAz, degToRad(74)), Math.pow(topBlend, 1.8));
+  }
+
+  return clamp(minAz, degToRad(48), degToRad(84));
+}
+
+/**
+ * Maximum physical boom angle (degrees from centerline) before contacting the leeward shrouds.
+ */
+export function getMaxBoomAngleDeg(rig: RigState): number {
+  const gn = getMastPoint(rig, BOAT_DIMS.gooseneckT);
+  const barrierRad = getRigBarrierAzimuthRad(rig, gn[1] + 0.12, gn[2]);
+  // Leave ~5 deg physical margin for boom half-width + shroud clearance
+  return clamp(radToDeg(barrierRad) - 5.0, 52, 72);
+}
+
+/**
+ * Prevents any mainsail vertex (x, y, z) from passing through either port or starboard
+ * shrouds, swept spreaders, or the centerline backstay.
+ */
+export function clampMainVertexToRig(
+  rig: RigState,
+  x: number,
+  y: number,
+  z: number,
+  mastZAtY: number,
+  _leewardSign: number,
+  u: number
+): [number, number, number] {
+  if (u <= 0.005) return [x, y, z];
+
+  let outX = x;
+  let outZ = z;
+
+  // 1. Bilateral Shroud & Swept Spreader Barrier (protects both port & starboard rigging)
+  const sideSign = outX >= 0 ? 1 : -1;
+  const px = Math.abs(outX);
+  const pz = outZ - mastZAtY;
+  const r = Math.hypot(px, pz);
+
+  if (r > 0.12 && px > 0.01) {
+    const barrierAz = getRigBarrierAzimuthRad(rig, y, mastZAtY);
+    // Physical clearance (~9.5cm) tapered smoothly at luff
+    const clearanceM = 0.095 * Math.min(1, u * 4);
+    const clearanceRad = Math.min(0.24, clearanceM / Math.max(0.28, r));
+    const maxAz = Math.max(0.2, barrierAz - clearanceRad);
+    const curAz = Math.atan2(px, pz);
+    if (curAz > maxAz) {
+      outX = sideSign * r * Math.sin(maxAz);
+      outZ = mastZAtY + r * Math.cos(maxAz);
+    }
+  }
+
+  // 2. Backstay Clearance (keeps upper roach & leech clear in front of backstay when near centerline)
+  const mastHead = getMastPoint(rig, 1.0);
+  const splitY = 2.35;
+  const splitZ = BOAT_DIMS.sternZ - 0.12;
+  if (y > splitY && y < mastHead[1]) {
+    const f = clamp((y - splitY) / Math.max(0.1, mastHead[1] - splitY), 0, 1);
+    const backstayZ = lerp(splitZ, mastHead[2] + 0.06, f);
+    if (outZ > backstayZ - 0.10 && Math.abs(outX) < 0.16) {
+      outZ = backstayZ - 0.10;
+    }
+  }
+
+  return [outX, y, outZ];
+}
+
+/**
+ * Ensures no spinnaker vertex (especially along the foot and lower body) can pass through
+ * the foretriangle (between the forestay and the mast) or dip below deck level.
+ * Uses a smooth parabolic keep-out envelope ahead of the forestay so the foot and cloth
+ * wrap cleanly in front of the forestay while leaving wide windward/leeward corners free.
+ */
+export function clampSpinVertexOutOfForetriangle(
+  rig: RigState,
+  x: number,
+  y: number,
+  z: number,
+  leewardSign: number,
+  v: number
+): [number, number, number] {
+  const forestayTop = getMastPoint(rig, rig.forestayMastT);
+  const deckY = BOAT_DIMS.forestayDeckY;
+
+  let fx: number;
+  let fz: number;
+
+  if (y <= forestayTop[1]) {
+    const stayT = clamp((y - deckY) / Math.max(0.1, forestayTop[1] - deckY), 0, 1);
+    const stayPt = getForestayPoint(rig, stayT, leewardSign);
+    fx = stayPt[0];
+    fz = stayPt[2];
+  } else {
+    // Above fractional forestay hounds: stay cleanly forward of the mast
+    const mastT = clamp((y - rig.mastBaseY) / rig.mastHeight, 0, 1);
+    const mastPt = getMastPoint(rig, mastT);
+    fx = mastPt[0];
+    fz = mastPt[2];
+  }
+
+  // Smoothly taper forward clearance near the very head (v -> 1) where the halyard attaches
+  const headFade = 1 - 0.5 * Math.pow(clamp(v, 0, 1), 3);
+  const minClearance = 0.28 * headFade;
+  const dx = x - fx;
+
+  // Wide, smooth parabolic foretriangle keep-out:
+  // At dx = 0 (centerline forestay), z MUST be strictly forward of (fz - minClearance).
+  // Opens smoothly across the beam so the spinnaker wraps in a graceful convex curve with zero nose-pinch.
+  const zLimit = fz - minClearance + 0.30 * dx * dx;
+  const outZ = z > zLimit ? zLimit : z;
+
+  // Also keep spinnaker foot clear above the foredeck/bowsprit
+  const minDeckClearY = deckY + 0.14;
+  const outY = outZ > BOAT_DIMS.bowZ - 0.3 && Math.abs(x) < 1.5 && y < minDeckClearY ? minDeckClearY : y;
+
+  return [x, outY, outZ];
+}
+
+export function wrapAngleRad(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a <= -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+/**
+ * Evaluate a point along the bent & raked mast for parameter t in [0, 1].
+ * Fractional rigs bend significantly more in the upper-mid section when backstay is trimmed.
+ * Positive mastRakeRad tilts mast AFT (+Z).
+ */
+export function getMastPoint(rig: RigState, t: number): [number, number, number] {
+  const s = clamp(t, 0, 1);
+  const h = s * rig.mastHeight;
+  // Fractional mast bends smoothly through the hounds; masthead bends more uniformly and less overall
+  const bendExp = rig.rigType === 'fractional' ? 0.88 : 1.0;
+  const bendProfile = Math.sin(Math.PI * Math.pow(s, bendExp));
+  // Fractional masthead also hooks slightly aft above the forestay hounds under heavy backstay
+  const tipHook =
+    rig.rigType === 'fractional' && s > rig.forestayMastT
+      ? rig.mastBend * 0.42 * Math.pow((s - rig.forestayMastT) / (1 - rig.forestayMastT), 1.4)
+      : 0;
+  const zBend = -rig.mastBend * bendProfile + tipHook;
+  const zRake = h * Math.sin(rig.mastRakeRad);
+  const yRake = h * Math.cos(rig.mastRakeRad);
+  return [0, rig.mastBaseY + yRake, rig.mastBaseZ + zRake + zBend];
+}
+
+/**
+ * Evaluate a point along the forestay (from deck tack t=0 to mast hound t=1) including sag.
+ */
+export function getForestayPoint(
+  rig: RigState,
+  t: number,
+  leewardSign: number
+): [number, number, number] {
+  const s = clamp(t, 0, 1);
+  const top = getMastPoint(rig, rig.forestayMastT);
+  const x0 = 0;
+  const y0 = BOAT_DIMS.forestayDeckY;
+  const z0 = BOAT_DIMS.forestayDeckZ;
+
+  const sagCurve = Math.sin(Math.PI * s);
+  const x = lerp(x0, top[0], s) + leewardSign * rig.forestaySag * sagCurve;
+  const y = lerp(y0, top[1], s) - rig.forestaySag * 0.12 * sagCurve;
+  const z = lerp(z0, top[2], s) + rig.forestaySag * 0.35 * sagCurve;
+  return [x, y, z];
+}
+
+/**
+ * Generate ideal baseline trim settings for a given rig, sail combo, unsigned TWA, and TWS.
+ */
+export function computeIdealTrim(
+  rigType: RigType,
+  foresail: ForesailType,
+  bowsprit: boolean,
+  absTwaDeg: number,
+  twsKnots: number
+): {
+  main: AppState['main'];
+  genoa: AppState['genoa'];
+  spinnaker: AppState['spinnaker'];
+} {
+  const windFactor = clamp((twsKnots - 6) / 20, 0, 1);
+  const upwindness = clamp(1 - (absTwaDeg - 40) / 130, 0, 1);
+  const reaching = clamp(1 - Math.abs(absTwaDeg - 95) / 55, 0, 1);
+
+  const mainSheet = clamp(lerp(0.08, 0.88, Math.pow(upwindness, 0.85)), 0.05, 0.94);
+  const traveler =
+    absTwaDeg < 55
+      ? lerp(0.35, -0.15, windFactor)
+      : absTwaDeg < 80
+        ? lerp(-0.25, -0.65, (absTwaDeg - 55) / 25)
+        : -0.95;
+  const mainCunningham = clamp(windFactor * 0.65 * (0.4 + 0.6 * upwindness), 0.05, 0.85);
+  const mainHalyard = clamp(0.74 + windFactor * 0.22, 0.72, 0.96);
+  const outhaul = clamp(
+    upwindness > 0.65 ? 0.62 + windFactor * 0.32 : lerp(0.35, 0.65, windFactor),
+    0.25,
+    0.95
+  );
+  const boomVang = clamp(
+    absTwaDeg < 60
+      ? 0.20 + windFactor * 0.55
+      : lerp(0.55, 0.75, (absTwaDeg - 60) / 110) * (0.7 + 0.3 * windFactor),
+    0.15,
+    0.85
+  );
+  const leechLine = 0.44;
+  // Masthead rigs carry slightly higher baseline backstay upwind for forestay tension
+  const backstay = clamp(
+    upwindness * ((rigType === 'masthead' ? 0.38 : 0.26) + windFactor * 0.55) + (1 - upwindness) * 0.12,
+    0.08,
+    0.92
+  );
+  const mastRake = rigType === 'fractional' ? 0.15 : 0.06;
+
+  // Genoa ideal
+  const jibSheet = clamp(lerp(0.14, 0.86, Math.pow(upwindness, 0.8)), 0.12, 0.92);
+  const jibCunningham = clamp(windFactor * 0.55, 0.05, 0.75);
+  const jibHalyard = clamp(0.75 + windFactor * 0.22, 0.72, 0.96);
+  const jibCar = clamp(lerp(0.58, 0.36, windFactor) + reaching * 0.08, 0.25, 0.75);
+  const useInhauler = absTwaDeg <= 56;
+  const inhauler = useInhauler ? clamp(lerp(0.58, 0.25, windFactor), 0.15, 0.75) : 0;
+  const useOuthauler = absTwaDeg >= 72 && absTwaDeg <= 145;
+  const outhauler = useOuthauler ? clamp(0.45 + reaching * 0.40, 0.2, 0.9) : 0;
+
+  // Spinnaker ideal
+  const spinNorm = clamp((absTwaDeg - 80) / 95, 0, 1);
+  const spinGuy =
+    foresail === 'sym' || foresail === 'asym_pole'
+      ? clamp(lerp(0.14, 0.92, Math.pow(spinNorm, 0.9)), 0.1, 0.95)
+      : 0.5;
+  const spinSheet = clamp(lerp(0.74, 0.34, spinNorm), 0.24, 0.82);
+  const spinTackLine =
+    foresail === 'asym'
+      ? clamp(lerp(0.92, bowsprit ? 0.24 : 0.14, Math.pow(spinNorm, 0.85)), 0.12, 0.95)
+      : clamp(lerp(0.85, 0.45, spinNorm), 0.35, 0.9);
+  const spinHalyard = clamp(lerp(0.97, 0.86, spinNorm), 0.82, 0.98);
+  const spinTwingSheet = clamp(lerp(0.12, 0.58, spinNorm) + windFactor * 0.18, 0.08, 0.82);
+  const spinTwingGuy = clamp(0.55 + spinNorm * 0.35, 0.45, 0.95);
+  const poleToppingLift = clamp(lerp(0.44, 0.58, spinNorm), 0.35, 0.72);
+  const poleCar = clamp(lerp(0.42, 0.58, spinNorm), 0.32, 0.72);
+
+  return {
+    main: {
+      mainSheet,
+      traveler,
+      mainCunningham,
+      mainHalyard,
+      outhaul,
+      boomVang,
+      leechLine,
+      backstay,
+      mastRake,
+    },
+    genoa: {
+      jibSheet,
+      jibCunningham,
+      jibHalyard,
+      jibCar,
+      furlAmount: 0,
+      useInhauler,
+      inhauler,
+      useOuthauler,
+      outhauler,
+    },
+    spinnaker: {
+      spinSheet,
+      spinGuy,
+      spinTackLine,
+      spinHalyard,
+      snufferSock: 0,
+      spinTwingSheet,
+      spinTwingGuy,
+      poleToppingLift,
+      poleCar,
+    },
+  };
+}
+
+export function createInitialState(): AppState {
+  const rigType: RigType = 'fractional';
+  const foresail: ForesailType = 'genoa';
+  const bowsprit = true;
+  const initialTwa = 45;
+  const initialTws = 14;
+  const ideal = computeIdealTrim(rigType, foresail, bowsprit, Math.abs(initialTwa), initialTws);
+  return {
+    rigType,
+    kiteHoist: 'masthead',
+    bowsprit,
+    mainUp: true,
+    mainReef: 0,
+    foresail,
+    asymCut: 'A2',
+    symCut: 'S2',
+    wingOnWing: false,
+    twsKnots: initialTws,
+    signedTwaDeg: initialTwa,
+    boatHeadingRad: 0,
+    worldWindFromRad: degToRad(initialTwa),
+    main: ideal.main,
+    genoa: ideal.genoa,
+    spinnaker: ideal.spinnaker,
+    toggles: {
+      stripes: true,
+      telltales: true,
+      lines: true,
+      flow: false,
+      compass: true,
+    },
+    highlightedLine: null,
+    maneuver: {
+      active: false,
+      type: null,
+      progress: 0,
+      duration: 4.2,
+      startHeadingRad: 0,
+      targetHeadingRad: 0,
+      worldWindFromRad: degToRad(initialTwa),
+      startTwaDeg: initialTwa,
+      targetTwaDeg: -initialTwa,
+    },
+  };
+}
+
+/**
+ * Full aerodynamic & geometric solver called every frame.
+ */
+export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
+  const caps = getSailCapabilities(state);
+  const signedTwaRad = degToRad(state.signedTwaDeg);
+  const absTwaDeg = Math.abs(state.signedTwaDeg);
+  const tackSign: 1 | -1 = state.signedTwaDeg >= 0 ? 1 : -1;
+  const leewardSign: 1 | -1 = tackSign === 1 ? -1 : 1;
+
+  const wingOnWingActive =
+    state.wingOnWing && caps.hasMain && caps.hasGenoa && absTwaDeg >= 140;
+
+  // 1. Preliminary polar & Apparent Wind
+  const tws = state.twsKnots;
+  const polarBase = computePolarBase(caps, state.rigType, state.bowsprit, wingOnWingActive, absTwaDeg, tws);
+  const inIronsFactor = smoothstep(14, 34, absTwaDeg);
+  const prelimSpeed = polarBase * inIronsFactor * 0.92;
+  const awPrelim = computeApparentWind(tws, signedTwaRad, prelimSpeed);
+
+  // 2. Rig Geometry — Distinct Fractional vs Masthead physics!
+  const isFractional = state.rigType === 'fractional';
+  const forestayMastT = isFractional ? 0.83 : 0.985;
+  // On masthead rigs, kites are always masthead; on fractional rigs, user can choose masthead or fractional kite!
+  const effectiveKiteHoist = isFractional ? state.kiteHoist : 'masthead';
+  const spinHalyardMastT = effectiveKiteHoist === 'fractional' ? 0.855 : 0.99;
+
+  const mastRakeRad = degToRad(1.8 + state.main.mastRake * 4.5);
+
+  // KEY SAILING PHYSICS DIFFERENCE:
+  // Fractional rig: Backstay pulls masthead aft above forestay -> BIG mast bend (flattens main), moderate forestay tension.
+  // Masthead rig: Backstay pulls directly opposite forestay -> LOW mast bend (stiff), STRONG forestay tension (eliminates jib sag)!
+  const backstayBendGain = isFractional ? 0.56 : 0.16;
+  const mastBend =
+    (isFractional ? 0.10 : 0.04) +
+    state.main.backstay * backstayBendGain +
+    state.main.boomVang * (isFractional ? 0.09 : 0.05) +
+    clamp((awPrelim.aws - 10) / 34, 0, 0.08);
+
+  const windLoad = clamp(Math.pow(awPrelim.aws / 16, 1.4), 0.15, 2.2);
+  const backstaySagReduction = isFractional ? 0.18 : 0.30;
+  const baseSag = isFractional ? 0.30 : 0.35;
+  const forestaySag = clamp(
+    (baseSag - state.main.backstay * backstaySagReduction) *
+      (0.45 + 0.55 * windLoad) *
+      (caps.hasGenoa ? 1 : 0.45),
+    0.025,
+    0.44
+  );
+
+  const bowspritOut = state.bowsprit ? 1 : 0;
+  const bowspritTipLocal: [number, number, number] = [
+    0,
+    BOAT_DIMS.forestayDeckY + 0.07,
+    BOAT_DIMS.forestayDeckZ - (state.bowsprit ? BOAT_DIMS.bowspritLength : 0),
+  ];
+
+  const polePresent = caps.spinnaker === 'sym' || caps.spinnaker === 'asym_pole';
+  const poleInboardY = lerp(
+    BOAT_DIMS.poleTrackMinY,
+    BOAT_DIMS.poleTrackMaxY,
+    state.spinnaker.poleCar
+  );
+
+  // Pole swings from near forestay (14°) to squared abeam (92°, staying clear of windward shrouds!)
+  let poleYawMag = lerp(degToRad(14), degToRad(92), state.spinnaker.spinGuy);
+  const poleSideSign: number = tackSign; // windward side
+  let poleDipPitch = 0;
+
+  if (state.maneuver.active && state.maneuver.type === 'gybe' && polePresent) {
+    const p = state.maneuver.progress;
+    if (p > 0.22 && p < 0.78) {
+      const midT = (p - 0.22) / 0.56;
+      const dip = Math.sin(Math.PI * midT);
+      poleYawMag = lerp(poleYawMag, degToRad(8), dip);
+      poleDipPitch = -degToRad(16) * dip;
+    }
+  }
+
+  const polePitchRad =
+    lerp(degToRad(-14), degToRad(24), state.spinnaker.poleToppingLift) -
+    state.spinnaker.spinTwingGuy * degToRad(4) +
+    poleDipPitch;
+
+  const tempRig: RigState = {
+    rigType: state.rigType,
+    kiteHoist: effectiveKiteHoist,
+    forestayMastT,
+    spinHalyardMastT,
+    mastRakeRad,
+    mastBend,
+    forestaySag,
+    mastHeight: BOAT_DIMS.mastHeight,
+    mastBaseZ: BOAT_DIMS.mastBaseZ,
+    mastBaseY: BOAT_DIMS.mastBaseY,
+    bowspritOut,
+    bowspritTipLocal,
+    polePresent,
+    poleYawRad: poleSideSign * poleYawMag,
+    polePitchRad,
+    poleInboardY,
+    poleLength: BOAT_DIMS.poleLength,
+    poleTipLocal: [0, 0, 0],
+  };
+
+  const mastAtPole = getMastPoint(
+    tempRig,
+    (poleInboardY - BOAT_DIMS.mastBaseY) / BOAT_DIMS.mastHeight
+  );
+  const poleInboardZ = mastAtPole[2] - 0.08;
+  const horizLen = BOAT_DIMS.poleLength * Math.cos(polePitchRad);
+  tempRig.poleTipLocal = [
+    mastAtPole[0] + poleSideSign * horizLen * Math.sin(poleYawMag),
+    mastAtPole[1] + BOAT_DIMS.poleLength * Math.sin(polePitchRad),
+    poleInboardZ - horizLen * Math.cos(poleYawMag),
+  ];
+
+  const rig = tempRig;
+
+  // 3. Solve Mainsail, Genoa, Spinnaker
+  const main = solveMainsail(state, caps.hasMain, rig, awPrelim.absAwaDeg, awPrelim.aws, tackSign, leewardSign);
+  const genoa = solveGenoa(state, caps.hasGenoa, wingOnWingActive, rig, absTwaDeg, awPrelim.absAwaDeg, awPrelim.aws, tackSign, leewardSign, main);
+  const spinnaker = solveSpinnaker(
+    state,
+    caps.spinnaker,
+    rig,
+    absTwaDeg,
+    awPrelim.absAwaDeg,
+    awPrelim.aws,
+    tackSign,
+    leewardSign,
+    main,
+    timeSec
+  );
+
+  // 4. Combine efficiency & kinematics (accounting for reefs, genoa furler, and snuffer sock!)
+  const mainAreaMult = main.active ? main.hoistScale * main.footScale : 0;
+  const genoaAreaMult = genoa.active ? Math.pow(genoa.furlScale, 1.15) : 0;
+  const spinOpenFrac = spinnaker.active ? clamp(1 - spinnaker.snufferSock, 0, 1) : 0;
+  const spinAreaMult = spinnaker.active ? spinOpenFrac * spinnaker.areaScale : 0;
+
+  let effSum = 0;
+  let weightSum = 0;
+  if (main.active) {
+    const w = (caps.spinnaker !== 'none' ? 0.42 : caps.hasGenoa ? (isFractional ? 0.56 : 0.46) : 1.0) * (0.45 + 0.55 * mainAreaMult);
+    effSum += main.efficiency * w;
+    weightSum += w;
+  }
+  if (genoa.active && genoaAreaMult > 0.04) {
+    const w = (caps.hasMain ? (isFractional ? 0.44 : 0.54) : 1.0) * genoaAreaMult;
+    effSum += genoa.efficiency * w;
+    weightSum += w;
+  }
+  if (spinnaker.active && spinOpenFrac > 0.04) {
+    const w = (caps.hasMain ? 0.58 : 1.0) * spinOpenFrac;
+    effSum += spinnaker.efficiency * w;
+    weightSum += w;
+  }
+  const totalEfficiency = weightSum > 0 ? clamp(effSum / weightSum, 0.05, 1) : 0;
+
+  // Reefing/furling scales total driving power smoothly while preventing overpower drag in heavy wind
+  const totalCanvasFactor = clamp(
+    mainAreaMult * 0.58 + genoaAreaMult * 0.48 + spinAreaMult * 0.65,
+    0.05,
+    1.25
+  );
+  const heavyAirReefBonus = tws > 20 ? clamp(1 + (tws - 20) * 0.025 * (state.mainReef > 0 ? 1 : -0.4), 0.85, 1.15) : 1;
+  const speedEffMultiplier = (0.42 + 0.58 * totalEfficiency) * clamp(0.45 + 0.55 * totalCanvasFactor, 0.15, 1.12) * heavyAirReefBonus;
+  const boatSpeedKnots = Math.max(0.2, polarBase * inIronsFactor * speedEffMultiplier);
+  const awFinal = computeApparentWind(tws, signedTwaRad, boatSpeedKnots);
+
+  const lateralForceFactor = Math.sin(degToRad(clamp(awFinal.absAwaDeg, 0, 180))) * (wingOnWingActive ? 0.55 : 1.0);
+  // Center of effort drops with reefing (hoistScale^1.6) — huge realistic heel reduction!
+  const sailAreaFactor =
+    (main.active ? (isFractional ? 0.60 : 0.50) * Math.pow(main.hoistScale, 1.65) * main.footScale : 0) +
+    (genoa.active ? (isFractional ? 0.40 : 0.52) * genoaAreaMult : 0) +
+    (spinnaker.active ? (rig.kiteHoist === 'masthead' ? 0.68 : 0.56) * spinAreaMult : 0);
+  const powerCamberFactor = main.active ? 0.8 + main.camberDepth * 2.2 : 1.0;
+  const rawHeelDeg =
+    Math.pow(awFinal.aws / 13.5, 1.65) *
+    15.5 *
+    lateralForceFactor *
+    sailAreaFactor *
+    powerCamberFactor *
+    (0.35 + 0.65 * (1 - (main.active ? main.luffingAmount * 0.7 : 0))) *
+    inIronsFactor;
+
+  const heelRad = tackSign * degToRad(clamp(rawHeelDeg, 0, 32));
+  const pitchRad =
+    Math.sin(timeSec * 1.45) * degToRad(0.72) * clamp(tws / 18, 0.3, 1.3) -
+    degToRad(spinnaker.active ? 0.55 : 0);
+
+  let rudderAngleRad = tackSign * state.main.mastRake * degToRad(4.5);
+  if (state.maneuver.active) {
+    const turnDir = state.maneuver.targetHeadingRad > state.maneuver.startHeadingRad ? 1 : -1;
+    const bell = Math.sin(Math.PI * state.maneuver.progress);
+    rudderAngleRad = turnDir * degToRad(26) * bell;
+  }
+
+  const diagnostics = buildDiagnostics(state, rig, main, genoa, spinnaker, absTwaDeg, awFinal.absAwaDeg);
+
+  return {
+    tackSign,
+    leewardSign,
+    absTwaDeg,
+    signedAwaDeg: radToDeg(awFinal.signedAwaRad),
+    absAwaDeg: awFinal.absAwaDeg,
+    awsKnots: awFinal.aws,
+    boatSpeedKnots,
+    heelRad,
+    pitchRad,
+    rudderAngleRad,
+    totalEfficiency,
+    rig,
+    main,
+    genoa,
+    spinnaker,
+    diagnostics,
+  };
+}
+
+function computePolarBase(
+  caps: ReturnType<typeof getSailCapabilities>,
+  rigType: RigType,
+  bowsprit: boolean,
+  wingOnWingActive: boolean,
+  absTwaDeg: number,
+  tws: number
+): number {
+  const windScale = clamp(Math.pow(tws / 12, 0.65), 0.45, 1.55);
+  let base = 6.2;
+  if (absTwaDeg < 45) {
+    base = lerp(2.5, 6.4, clamp((absTwaDeg - 20) / 25, 0, 1));
+  } else if (absTwaDeg < 90) {
+    base = lerp(6.4, 7.8, (absTwaDeg - 45) / 45);
+  } else if (absTwaDeg < 135) {
+    base = lerp(7.8, 7.2, (absTwaDeg - 90) / 45);
+  } else {
+    base = lerp(7.2, 5.6, (absTwaDeg - 135) / 45);
+  }
+
+  if (!caps.hasMain && caps.spinnaker === 'none') base *= 0.78;
+  if (!caps.hasGenoa && caps.spinnaker === 'none') base *= 0.80;
+  if (wingOnWingActive) base *= 1.14;
+  if (caps.spinnaker === 'asym') {
+    const spritBonus = bowsprit ? 1.05 : 0.96;
+    base *= (absTwaDeg >= 82 && absTwaDeg <= 155 ? 1.24 : 0.82) * spritBonus;
+  }
+  if (caps.spinnaker === 'sym' || caps.spinnaker === 'asym_pole') {
+    base *= absTwaDeg >= 92 ? 1.22 : 0.88;
+  }
+  if (!caps.hasMain && caps.spinnaker !== 'none') base *= 0.86;
+  // Fractional rig slightly livelier upwind; masthead slightly stronger reaching in light air
+  if (rigType === 'fractional' && absTwaDeg < 60) base *= 1.02;
+  return base * windScale;
+}
+
+function computeApparentWind(
+  tws: number,
+  signedTwaRad: number,
+  boatSpeed: number
+): { aws: number; signedAwaRad: number; absAwaDeg: number } {
+  const vx = tws * Math.sin(signedTwaRad);
+  const vz = tws * Math.cos(signedTwaRad) + boatSpeed;
+  const aws = Math.hypot(vx, vz);
+  const signedAwaRad = Math.atan2(vx, vz);
+  return {
+    aws: Math.max(0.5, aws),
+    signedAwaRad,
+    absAwaDeg: Math.abs(radToDeg(signedAwaRad)),
+  };
+}
+
+function solveMainsail(
+  state: AppState,
+  active: boolean,
+  rig: RigState,
+  absAwaDeg: number,
+  aws: number,
+  tackSign: 1 | -1,
+  leewardSign: 1 | -1
+): MainAeroState {
+  const m = state.main;
+  const reefLevel = state.mainReef;
+  const hoistScale = reefLevel === 0 ? 1.0 : reefLevel === 1 ? 0.78 : 0.58;
+  const footScale = reefLevel === 0 ? 1.0 : reefLevel === 1 ? 0.87 : 0.73;
+  const roachScale = (rig.rigType === 'fractional' ? 1.25 : 0.82) * (reefLevel === 0 ? 1.0 : reefLevel === 1 ? 0.86 : 0.72);
+  const travelerX = tackSign * m.traveler * BOAT_DIMS.travelerHalfSpan;
+
+  const maxBoomDeg = getMaxBoomAngleDeg(rig);
+  const sheetAngleDeg = lerp(maxBoomDeg, 5, m.mainSheet);
+  const travelerAngleOffsetDeg = -m.traveler * 11 * (0.35 + 0.65 * m.mainSheet);
+  // Smooth boom crossover during a Gybe (swings cleanly across centerline around progress = 0.5)
+  // Never allow boom to pass through leeward shrouds (maxBoomDeg) or cross centerline into windward shrouds/backstay
+  let boomMagDeg = clamp(sheetAngleDeg + travelerAngleOffsetDeg, 2.0, maxBoomDeg);
+  if (absAwaDeg < 18) {
+    boomMagDeg = lerp(boomMagDeg * 0.15, boomMagDeg, absAwaDeg / 18);
+  }
+  if (state.maneuver.active && state.maneuver.type === 'gybe') {
+    const distFromMid = Math.abs(state.maneuver.progress - 0.5);
+    if (distFromMid < 0.18) {
+      const crossFactor = distFromMid / 0.18; // 1 -> 0 -> 1
+      boomMagDeg *= crossFactor;
+    }
+  }
+
+  const boomAngleRad = leewardSign * degToRad(boomMagDeg);
+
+  const leechDownPull = clamp(
+    m.mainSheet * (1 - clamp((boomMagDeg - 18) / 55, 0, 0.72)) + m.boomVang * 0.82,
+    0,
+    1.1
+  );
+  const boomPitchRad = degToRad(clamp((1 - leechDownPull) * 8.5 * clamp(aws / 14, 0.3, 1.4), 0, 9.5));
+
+  const backstayTwistBonus = rig.rigType === 'fractional' ? 5.5 : 1.5;
+  const twistDeg = clamp(
+    4.5 +
+      (1 - clamp(leechDownPull, 0, 1)) * 28 +
+      m.mainCunningham * 4.5 +
+      m.backstay * backstayTwistBonus -
+      m.boomVang * 5.0,
+    3,
+    38
+  );
+  const twistRad = degToRad(twistDeg);
+
+  // Mast bend flattens mid-sail camber strongly on fractional rig; reefing flattens sail slightly too
+  const bendFlatten = clamp(rig.mastBend * 0.21, 0, 0.125);
+  const reefFlatten = reefLevel * 0.015;
+  const camberDepth = clamp(
+    0.168 - bendFlatten - reefFlatten - m.outhaul * 0.025 - m.mainCunningham * 0.015 + clamp(aws / 80, 0, 0.02),
+    0.048,
+    0.195
+  );
+  const footCamber = clamp(0.155 - m.outhaul * 0.115 - m.mainCunningham * 0.01, 0.025, 0.165);
+
+  const luffTension = clamp(m.mainHalyard * 0.65 + m.mainCunningham * 0.45, 0, 1.05);
+  const draftPos = clamp(
+    0.55 - luffTension * 0.20 + clamp((aws - 10) / 55, 0, 0.06),
+    0.32,
+    0.58
+  );
+
+  const requiredLuffTension = clamp(0.42 + (aws / 28) * 0.45, 0.42, 0.90);
+  const luffWrinkles = clamp((requiredLuffTension - luffTension) * 2.2, 0, 1);
+  const headDrop = (1 - m.mainHalyard) * 0.72;
+
+  const leechFlutter = clamp((0.28 - m.leechLine) / 0.28, 0, 1) * clamp(aws / 12, 0.3, 1.3);
+  const leechHook = m.leechLine > 0.60 ? ((m.leechLine - 0.60) / 0.40) * 0.085 : 0;
+
+  const chordFoot = boomMagDeg;
+  const chordMid = boomMagDeg + twistDeg * 0.48;
+  const chordHead = boomMagDeg + twistDeg * 0.95;
+
+  const aoaFootDeg = absAwaDeg - chordFoot;
+  const aoaMidDeg = absAwaDeg - chordMid;
+  const aoaHeadDeg = absAwaDeg - chordHead;
+
+  const luffAtFoot = clamp((8 - aoaFootDeg) / 14, 0, 1);
+  const luffAtMid = clamp((7 - aoaMidDeg) / 14, 0, 1);
+  const luffAtHead = clamp((6 - aoaHeadDeg) / 14, 0, 1);
+  const luffingAmount = clamp(luffAtFoot * 0.35 + luffAtMid * 0.4 + luffAtHead * 0.25, 0, 1);
+
+  const isDragMode = absAwaDeg > 118;
+  const idealAoa = isDragMode ? 75 : lerp(18, 28, clamp((absAwaDeg - 28) / 80, 0, 1));
+  const overTrimStall = isDragMode
+    ? clamp((maxBoomDeg - 6 - boomMagDeg) / 40, 0, 1) * 0.5
+    : clamp((aoaMidDeg - (idealAoa + 10)) / 24, 0, 1);
+  const hookStall = clamp(leechHook / 0.055, 0, 1) * 0.75;
+  const stallAmount = clamp(Math.max(overTrimStall, hookStall), 0, 1);
+
+  const heights = [0.25, 0.48, 0.70, 0.88];
+  const leechTelltaleFlow = heights.map((v) => {
+    const localChord = boomMagDeg + twistDeg * Math.pow(v, 1.15);
+    const localAoa = absAwaDeg - localChord;
+    if (localAoa < 6) return -1;
+    if (leechHook > 0.035 && v > 0.35) return 0;
+    if (leechFlutter > 0.55) return -0.5;
+    if (!isDragMode && localAoa > idealAoa + 11) return 0;
+    if (!isDragMode && v > 0.75 && twistDeg < 8.5 && absAwaDeg < 90) return 0;
+    return 1;
+  });
+
+  let eff = 1.0;
+  eff -= luffingAmount * 0.65;
+  eff -= overTrimStall * 0.38;
+  eff -= hookStall * 0.25;
+  eff -= leechFlutter * 0.12;
+  eff -= luffWrinkles * 0.12;
+  eff -= Math.abs(draftPos - 0.41) * 0.5;
+  if (isDragMode) {
+    eff = clamp(0.55 + (boomMagDeg / Math.max(50, maxBoomDeg)) * 0.35 + camberDepth * 0.6 - luffingAmount * 0.5, 0.15, 1);
+  }
+  const efficiency = active ? clamp(eff, 0.08, 1) : 0;
+
+  return {
+    active,
+    reefLevel,
+    hoistScale,
+    footScale,
+    roachScale,
+    boomAngleRad,
+    boomPitchRad,
+    travelerX,
+    camberDepth,
+    footCamber,
+    draftPos,
+    twistRad,
+    leechHook,
+    leechFlutter,
+    luffWrinkles,
+    headDrop,
+    luffingAmount,
+    stallAmount,
+    efficiency,
+    aoaFootDeg,
+    aoaMidDeg,
+    aoaHeadDeg,
+    leechTelltaleFlow,
+  };
+}
+
+function solveGenoa(
+  state: AppState,
+  active: boolean,
+  wingOnWingActive: boolean,
+  rig: RigState,
+  absTwaDeg: number,
+  absAwaDeg: number,
+  aws: number,
+  tackSign: 1 | -1,
+  leewardSign: 1 | -1,
+  main: MainAeroState
+): GenoaAeroState {
+  const g = state.genoa;
+  const furlAmount = clamp(g.furlAmount, 0, 1);
+  const furlScale = clamp(1 - furlAmount, 0, 1);
+  // When Wing-on-Wing is active (and genoa is not fully furled), genoa flies on WINDWARD side!
+  const sideSign: 1 | -1 = wingOnWingActive && furlScale > 0.1 ? tackSign : leewardSign;
+  // Masthead sloop carries a larger overlapping genoa (145%); fractional carries a trimmer ~115% jib/genoa
+  const baseFootLength = rig.rigType === 'masthead' ? 6.15 : 5.15;
+  const footLength = Math.max(0.15, baseFootLength * furlScale);
+
+  const carZ = lerp(BOAT_DIMS.jibTrackAftZ, BOAT_DIMS.jibTrackFwdZ, g.jibCar);
+  const carX = sideSign * BOAT_DIMS.jibTrackX;
+  const carY = BOAT_DIMS.jibTrackY;
+  const carLocal: [number, number, number] = [carX, carY, carZ];
+
+  let leadX: number = carX;
+  let leadY: number = carY;
+  let leadZ: number = carZ;
+
+  if (g.useInhauler && g.inhauler > 0.01) {
+    const t = g.inhauler * 0.85;
+    leadX = lerp(leadX, sideSign * BOAT_DIMS.inhaulerX, t);
+    leadY = lerp(leadY, BOAT_DIMS.inhaulerY, t * 0.7);
+    leadZ = lerp(leadZ, BOAT_DIMS.inhaulerZ, t * 0.35);
+  }
+  if (g.useOuthauler && g.outhauler > 0.01) {
+    const t = g.outhauler * 0.92;
+    leadX = lerp(leadX, sideSign * BOAT_DIMS.outhaulerX, t);
+    leadY = lerp(leadY, BOAT_DIMS.outhaulerY, t * 0.5);
+    leadZ = lerp(leadZ, BOAT_DIMS.outhaulerZ, t * 0.25);
+  }
+  const leadPointLocal: [number, number, number] = [leadX, leadY, leadZ];
+
+  const lateralShiftDeg =
+    (g.useOuthauler ? g.outhauler * 11 : 0) - (g.useInhauler ? g.inhauler * 5.5 : 0);
+  const mastAtWhisker = getMastPoint(
+    rig,
+    (BOAT_DIMS.whiskerPoleInboardY - rig.mastBaseY) / rig.mastHeight
+  );
+  const whiskerInboardLocal: [number, number, number] = [
+    mastAtWhisker[0],
+    mastAtWhisker[1],
+    mastAtWhisker[2] - 0.08,
+  ];
+
+  let clewLocal: [number, number, number];
+  let sheetAngleDeg: number;
+
+  if (wingOnWingActive) {
+    // Fixed-length Whisker Pole (BOAT_DIMS.whiskerPoleLength) pivoting from the mast ring!
+    // Genoa sheet squares the pole aft (38°..84° from bow, staying clear of windward shrouds);
+    // Jib car adjusts pole tip elevation while preserving EXACT fixed pole length.
+    const maxPoleYawDeg = rig.rigType === 'masthead' ? 84 : 74;
+    let poleYawDeg = clamp(lerp(40, maxPoleYawDeg, 1 - g.jibSheet) + lateralShiftDeg * 0.4, 34, 86);
+    if (state.maneuver.active) {
+      const distFromMid = Math.abs(state.maneuver.progress - 0.5);
+      if (distFromMid < 0.16) {
+        poleYawDeg *= distFromMid / 0.16;
+      }
+    }
+    const polePitchRad = degToRad(clamp(lerp(8, -6, g.jibCar), -8, 12));
+    const poleYawRad = degToRad(poleYawDeg);
+    const L = BOAT_DIMS.whiskerPoleLength;
+    const horiz = L * Math.cos(polePitchRad);
+    clewLocal = [
+      whiskerInboardLocal[0] + sideSign * horiz * Math.sin(poleYawRad),
+      whiskerInboardLocal[1] + L * Math.sin(polePitchRad),
+      whiskerInboardLocal[2] - horiz * Math.cos(poleYawRad),
+    ];
+    // Derive effective sheeting angle from forestay tack to whisker pole tip
+    const dxTack = Math.abs(clewLocal[0]);
+    const dzTack = Math.max(0.1, clewLocal[2] - BOAT_DIMS.forestayDeckZ);
+    sheetAngleDeg = radToDeg(Math.atan2(dxTack, dzTack));
+  } else {
+    sheetAngleDeg = clamp(lerp(56, 8.5, g.jibSheet) + lateralShiftDeg, 4.5, 68);
+    if (absAwaDeg < 16) {
+      sheetAngleDeg = lerp(sheetAngleDeg * 0.12, sheetAngleDeg, absAwaDeg / 16);
+    }
+    if (state.maneuver.active) {
+      const distFromMid = Math.abs(state.maneuver.progress - 0.5);
+      if (distFromMid < 0.16) {
+        sheetAngleDeg *= distFromMid / 0.16;
+      }
+    }
+
+    const clewHeight = clamp(
+      2.10 + furlAmount * 0.72 - (g.jibCar - 0.5) * 0.65 + (1 - g.jibSheet) * 0.65 + (g.useOuthauler ? g.outhauler * 0.25 : 0),
+      1.55,
+      3.45
+    );
+    const angleRad = degToRad(sheetAngleDeg);
+    const tackZ = BOAT_DIMS.forestayDeckZ;
+    const clewX = sideSign * Math.sin(angleRad) * footLength;
+    const effectiveFootProj = footLength * (0.94 + (1 - g.jibCar) * 0.05) * Math.cos(angleRad);
+    const clewZ = tackZ + effectiveFootProj;
+    clewLocal = [clewX, clewHeight, clewZ];
+  }
+
+  // Mainsail wind-shadow blanketing when running deep with Genoa on the SAME side as Main!
+  const blanketing =
+    !wingOnWingActive && main.active && absTwaDeg > 148
+      ? clamp((absTwaDeg - 148) / 26, 0, 0.78)
+      : 0;
+
+  const sagCamberBoost = rig.forestaySag * 0.16;
+  const camberDepth = clamp(
+    (0.112 + sagCamberBoost + (g.jibCar - 0.5) * 0.045 - g.jibHalyard * 0.015 + (wingOnWingActive ? 0.045 : 0)) *
+      (1 - blanketing * 0.55),
+    0.045,
+    0.23
+  );
+
+  const luffTension = clamp(g.jibHalyard * 0.72 + g.jibCunningham * 0.38, 0, 1.05);
+  const draftPos = clamp(
+    0.53 - luffTension * 0.19 + clamp((aws - 10) / 55, 0, 0.05),
+    0.31,
+    0.56
+  );
+
+  const requiredLuffTension = clamp(0.45 + (aws / 26) * 0.42, 0.45, 0.90);
+  const luffWrinkles = clamp((requiredLuffTension - luffTension) * 2.3, 0, 1);
+  const headDrop = (1 - g.jibHalyard) * 0.65;
+
+  const twistDeg = clamp(
+    13 + (0.5 - g.jibCar) * 20 + (1 - g.jibSheet) * 14 - (g.useInhauler ? g.inhauler * 3.5 : 0),
+    3.5,
+    36
+  );
+  const twistRad = degToRad(twistDeg);
+
+  const idealBaseAoa = absAwaDeg > 115 ? 65 : lerp(17, 25, clamp((absAwaDeg - 26) / 75, 0, 1));
+  const telltaleHeights = [0.24, 0.50, 0.76];
+  const windwardTelltale: number[] = [];
+  const leewardTelltale: number[] = [];
+  const leechTelltale: number[] = [];
+
+  let luffSum = 0;
+  let stallSum = 0;
+
+  for (const v of telltaleHeights) {
+    const localChord = sheetAngleDeg + twistDeg * Math.pow(v, 1.1);
+    const localAoa = absAwaDeg - localChord;
+
+    if (absAwaDeg > 125) {
+      windwardTelltale.push(localAoa > 25 ? 0.5 : -0.5);
+      leewardTelltale.push(0.4);
+      leechTelltale.push(0.6);
+    } else if (localAoa < 9) {
+      windwardTelltale.push(-1);
+      leewardTelltale.push(1);
+      leechTelltale.push(-0.6);
+      luffSum += clamp((10 - localAoa) / 14, 0, 1);
+    } else if (localAoa > idealBaseAoa + 9) {
+      windwardTelltale.push(1);
+      leewardTelltale.push(0);
+      leechTelltale.push(0);
+      stallSum += clamp((localAoa - (idealBaseAoa + 8)) / 20, 0, 1);
+    } else {
+      windwardTelltale.push(1);
+      leewardTelltale.push(1);
+      leechTelltale.push(1);
+    }
+  }
+
+  const wingTooHighLuff = wingOnWingActive ? clamp((154 - absTwaDeg) / 14, 0, 1) : 0;
+  const luffingAmount = clamp(Math.max(luffSum / 3, wingTooHighLuff), 0, 1);
+  const stallAmount = clamp(stallSum / 3, 0, 1);
+
+  const slotChoke =
+    !wingOnWingActive && main.active && g.useInhauler && g.inhauler > 0.72 && absAwaDeg > 45
+      ? (g.inhauler - 0.72) * 0.45
+      : 0;
+
+  let eff = 1.0;
+  eff -= luffingAmount * 0.62;
+  eff -= stallAmount * 0.42;
+  eff -= luffWrinkles * 0.14;
+  eff -= blanketing * 0.55;
+  eff -= slotChoke;
+  eff -= Math.abs(draftPos - 0.40) * 0.45;
+  if (wingOnWingActive) {
+    // Wing-on-wing rewards squaring the genoa wide to windward in clear air!
+    eff = clamp(0.62 + clamp(sheetAngleDeg / 76, 0, 1) * 0.36 - wingTooHighLuff * 0.55, 0.25, 0.98);
+  } else {
+    const evenBreakPenalty =
+      Math.abs(windwardTelltale[0] - windwardTelltale[2]) * 0.08 +
+      Math.abs(leewardTelltale[0] - leewardTelltale[2]) * 0.08;
+    eff -= evenBreakPenalty;
+  }
+
+  // Partial roller furling degrades ideal airfoil shape slightly unless car moves forward
+  const furlCarPenalty = furlAmount > 0.2 && furlAmount < 0.95 ? clamp((0.68 - g.jibCar) * 0.35 * furlAmount, 0, 0.22) : 0;
+  eff -= furlCarPenalty;
+
+  const efficiency = active && furlScale > 0.04 ? clamp(eff, 0.08, 1) : 0;
+
+  return {
+    active,
+    furlAmount,
+    furlScale,
+    sideSign,
+    wingOnWingActive,
+    whiskerInboardLocal,
+    blanketing,
+    footLength,
+    clewLocal,
+    leadPointLocal,
+    carLocal,
+    camberDepth,
+    draftPos,
+    twistRad,
+    luffWrinkles,
+    headDrop,
+    luffingAmount,
+    stallAmount,
+    efficiency,
+    sheetingAngleDeg: sheetAngleDeg,
+    windwardTelltale,
+    leewardTelltale,
+    leechTelltale,
+  };
+}
+
+function solveSpinnaker(
+  state: AppState,
+  spinType: 'none' | 'asym' | 'sym' | 'asym_pole',
+  rig: RigState,
+  absTwaDeg: number,
+  absAwaDeg: number,
+  aws: number,
+  tackSign: 1 | -1,
+  leewardSign: 1 | -1,
+  main: MainAeroState,
+  timeSec: number
+): SpinnakerAeroState {
+  const active = spinType !== 'none';
+  const sp = state.spinnaker;
+  const isSym = spinType === 'sym';
+  const cut: KiteCutSpec = isSym ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
+  const snufferSock = clamp(sp.snufferSock, 0, 1);
+  const sockBottomV = clamp(1 - snufferSock, 0.02, 1.0);
+  const openFrac = clamp(1 - snufferSock, 0, 1);
+
+  const hoistScale = rig.kiteHoist === 'fractional' ? 0.87 : 1.0;
+  const sfMeters = cut.sfMeters * hoistScale;
+  const smgMeters = sfMeters * cut.smgRatio;
+  const sleMax = rig.spinHalyardMastT * rig.mastHeight * (isSym ? 1.02 : 0.95);
+
+  const hoistPoint = getMastPoint(rig, rig.spinHalyardMastT);
+  const halyardDrop = (1 - sp.spinHalyard) * 1.9;
+  const headLocal: [number, number, number] = [
+    hoistPoint[0] + leewardSign * halyardDrop * 0.30,
+    hoistPoint[1] - halyardDrop,
+    hoistPoint[2] - 0.24 - halyardDrop * 0.50,
+  ];
+
+  // Anchor for tack line: bowsprit tip (if bowsprit enabled), stemhead (if no bowsprit), or pole tip
+  const tackAnchorLocal: [number, number, number] =
+    spinType === 'asym'
+      ? rig.bowspritTipLocal
+      : [rig.poleTipLocal[0], rig.poleTipLocal[1], rig.poleTipLocal[2]];
+
+  let tackLocal: [number, number, number];
+  const tackEaseLen = (1 - sp.spinTackLine) * 1.75;
+
+  if (spinType === 'asym') {
+    // Easing tack line lifts tack and allows luff to project forward & slightly to windward!
+    tackLocal = [
+      tackAnchorLocal[0] + tackSign * tackEaseLen * 0.36 + leewardSign * (1 - sp.spinSheet) * 0.16,
+      tackAnchorLocal[1] + 0.14 + tackEaseLen * 0.82,
+      tackAnchorLocal[2] - tackEaseLen * 0.30,
+    ];
+  } else if (spinType === 'sym') {
+    tackLocal = [rig.poleTipLocal[0], rig.poleTipLocal[1], rig.poleTipLocal[2]];
+  } else if (spinType === 'asym_pole') {
+    tackLocal = [
+      rig.poleTipLocal[0] + tackSign * tackEaseLen * 0.22,
+      rig.poleTipLocal[1] + tackEaseLen * 0.62,
+      rig.poleTipLocal[2] - tackEaseLen * 0.28,
+    ];
+  } else {
+    tackLocal = tackAnchorLocal;
+  }
+
+  const sheetLeadLocal: [number, number, number] = [
+    lerp(leewardSign * BOAT_DIMS.sternBlockX, leewardSign * BOAT_DIMS.twingDeckX, sp.spinTwingSheet * 0.72),
+    lerp(BOAT_DIMS.sternBlockY, BOAT_DIMS.twingDeckY, sp.spinTwingSheet * 0.5),
+    lerp(BOAT_DIMS.sternBlockZ, BOAT_DIMS.twingDeckZ, sp.spinTwingSheet * 0.75),
+  ];
+
+  const guyLeadLocal: [number, number, number] = [
+    lerp(tackSign * BOAT_DIMS.sternBlockX, tackSign * BOAT_DIMS.twingDeckX, sp.spinTwingGuy * 0.85),
+    lerp(BOAT_DIMS.sternBlockY, BOAT_DIMS.twingDeckY, sp.spinTwingGuy * 0.5),
+    lerp(BOAT_DIMS.sternBlockZ, BOAT_DIMS.twingDeckZ, sp.spinTwingGuy * 0.82),
+  ];
+
+  // --- Aerodynamic Errors: Guy, Blanketing, Luff Curl, Over-Trim & Collapse ---
+  const idealGuy = clamp((absTwaDeg - 85) / 92, 0.08, 0.94);
+  const guyError =
+    spinType === 'sym' || spinType === 'asym_pole' ? sp.spinGuy - idealGuy : 0;
+
+  let blanketing = 0;
+  if (main.active && absTwaDeg > 134) {
+    if (spinType === 'asym') {
+      const shadowStart = state.bowsprit ? 148 : 136;
+      // Easing tackline helps project A2/A4 out from main wind shadow
+      const tackRotateRelief = (1 - sp.spinTackLine) * 0.26 * (cut.luffRound / 1.5);
+      blanketing = clamp(((absTwaDeg - shadowStart) / 26) * (1 - tackRotateRelief), 0, 0.90);
+    } else {
+      const underSquared = clamp(idealGuy - sp.spinGuy, 0, 1);
+      blanketing = clamp(((absTwaDeg - 144) / 30) * (0.10 + underSquared * 1.45), 0, 0.88);
+    }
+  }
+
+  // Optimal sheet depends on AWA & cut type (reacher cuts sheet slightly tighter than runner cuts)
+  const cutSheetBias = (1.0 - cut.smgRatio) * 0.22;
+  const idealSheet = clamp(
+    lerp(0.75, 0.34, clamp((absAwaDeg - 58) / 102, 0, 1)) + cutSheetBias,
+    0.22,
+    0.85
+  );
+
+  // Luff curl behavior differs between reaching (crisp/sensitive) and dead running (parachute mode on Sym)
+  const reachSensitivity = isSym ? clamp(1 - (absTwaDeg - 135) / 42, 0.22, 1.0) : 1.0;
+  const tooHighError = clamp((cut.idealMinTwa - 6 - absTwaDeg) / 24, 0, 1);
+  const sheetEaseCurl = clamp((idealSheet - sp.spinSheet - 0.03) * 2.5 * reachSensitivity, 0, 1);
+  const overSquaredPoleCurl =
+    isSym && absTwaDeg < 135 ? clamp((sp.spinGuy - idealGuy - 0.22) * 1.8, 0, 0.85) : 0;
+  const tackReachCurl =
+    !isSym && absTwaDeg < 112 ? clamp((0.68 - sp.spinTackLine) * 0.75, 0, 0.48) : 0;
+
+  let gybeSweep = 0;
+  if (state.maneuver.active && state.maneuver.type === 'gybe') {
+    gybeSweep = Math.sin(Math.PI * state.maneuver.progress);
+  }
+
+  const luffCurl = clamp(
+    Math.max(sheetEaseCurl, tooHighError * 0.95, overSquaredPoleCurl, tackReachCurl) + gybeSweep * 0.45,
+    0,
+    1
+  );
+
+  const overTrim = clamp((sp.spinSheet - (idealSheet + 0.13)) * 2.4, 0, 1);
+
+  // Full Collapse: occurs when pointing too high, massively over-easing, heavily blanketed, or mid-gybe
+  const collapseAmount = clamp(
+    Math.max(
+      clamp((luffCurl - 0.52) / 0.48, 0, 1),
+      clamp((blanketing - 0.48) / 0.42, 0, 1),
+      tooHighError,
+      gybeSweep * 0.7
+    ),
+    0,
+    1
+  );
+
+  // --- REAL CLOTH-CONSTRAINED 3D CLEW POSITION ---
+  // Never stretches wider than real SF or longer than real SLE!
+  const sheetEase = 1 - sp.spinSheet;
+  let rawClewX: number;
+  let rawClewY: number;
+  let rawClewZ: number;
+
+  if (isSym) {
+    // Symmetric kite: clew flies on leeward side mirroring pole, moving forward & outboard as sheet eases
+    const clewYawDeg = lerp(78, 20, Math.pow(sheetEase, 0.88));
+    const clewYawRad = degToRad(clewYawDeg);
+    const clewHorizR = clamp(sfMeters * 0.54 * (1 - sp.spinTwingSheet * 0.14), 2.7, 4.55);
+    rawClewX = leewardSign * Math.sin(clewYawRad) * clewHorizR;
+    rawClewZ = BOAT_DIMS.mastBaseZ - 0.95 - Math.cos(clewYawRad) * clewHorizR;
+    // Height tracks pole tip height when balanced, rises when eased without twing, drops with sheet twing or collapse
+    rawClewY = clamp(
+      lerp(2.65, 4.30, sheetEase) - sp.spinTwingSheet * 1.10 - collapseAmount * 0.85,
+      1.75,
+      4.40
+    );
+  } else {
+    // Asymmetric kite (A-sail): cut like a giant genoa!
+    // Clew orbits tack at physical foot chord distance (~0.68..0.82 * SF), swinging aft/inboard as sheet trims!
+    const footChord = sfMeters * lerp(0.82, 0.68, sheetEase) * (1 - collapseAmount * 0.14);
+    const footAngleDeg = clamp(lerp(50, 18, sp.spinSheet) - sp.spinTwingSheet * 6, 15, 56);
+    const footAngleRad = degToRad(footAngleDeg);
+    rawClewX = leewardSign * Math.sin(footAngleRad) * footChord;
+    rawClewZ = tackLocal[2] + Math.cos(footAngleRad) * footChord;
+    rawClewY = clamp(
+      lerp(3.15, 1.85, sp.spinSheet) - sp.spinTwingSheet * 0.75 - collapseAmount * 0.65,
+      1.45,
+      3.85
+    );
+  }
+
+  // Keep clew cleanly outside hull beam/shrouds on leeward side when aft of the bow
+  if (Math.abs(rawClewX) < 1.95 && rawClewZ > BOAT_DIMS.bowZ + 1.4) {
+    rawClewX = leewardSign * 1.95;
+  }
+
+  // Enforce physical cloth chord constraint: |clew - tack| <= 0.80 * SF (curved foot cloth never over-stretches!)
+  const maxFootChord = sfMeters * 0.80;
+  let dxTC = rawClewX - tackLocal[0];
+  let dyTC = rawClewY - tackLocal[1];
+  let dzTC = rawClewZ - tackLocal[2];
+  const distTC = Math.hypot(dxTC, dyTC, dzTC);
+  if (distTC > maxFootChord && distTC > 1e-4) {
+    const scale = maxFootChord / distTC;
+    rawClewX = tackLocal[0] + dxTC * scale;
+    rawClewY = tackLocal[1] + dyTC * scale;
+    rawClewZ = tackLocal[2] + dzTC * scale;
+  }
+
+  // Enforce physical leech cloth constraint: |clew - head| <= 0.96 * SLE
+  const dxHC = rawClewX - headLocal[0];
+  const dyHC = rawClewY - headLocal[1];
+  const dzHC = rawClewZ - headLocal[2];
+  const distHC = Math.hypot(dxHC, dyHC, dzHC);
+  const maxLeechChord = sleMax * 0.96;
+  if (distHC > maxLeechChord && distHC > 1e-4) {
+    const scale = maxLeechChord / distHC;
+    rawClewX = headLocal[0] + dxHC * scale;
+    rawClewY = headLocal[1] + dyHC * scale;
+    rawClewZ = headLocal[2] + dzHC * scale;
+  }
+
+  // Apply gybe sweep and Snuffer Sock collapse to clew
+  const snufferCollapse = Math.pow(clamp((snufferSock - 0.35) / 0.65, 0, 1), 1.35);
+  const sockFootX = lerp(tackLocal[0], headLocal[0], 0.08);
+  const sockFootY = tackLocal[1] + 0.15;
+  const sockFootZ = lerp(tackLocal[2], headLocal[2], 0.08);
+
+  const clewPreSock: [number, number, number] = [
+    lerp(rawClewX, leewardSign * 1.4, gybeSweep * 0.55),
+    rawClewY + gybeSweep * 0.35,
+    lerp(rawClewZ, tackAnchorLocal[2] - 0.8, gybeSweep * 0.65),
+  ];
+  const clewLocal: [number, number, number] = [
+    lerp(clewPreSock[0], sockFootX + leewardSign * 0.16, snufferCollapse),
+    lerp(clewPreSock[1], sockFootY, snufferCollapse),
+    lerp(clewPreSock[2], sockFootZ + 0.12, snufferCollapse),
+  ];
+
+  // Roll oscillation (death-roll tendency deep downwind when twings are off!)
+  const rollOscillation =
+    active && absTwaDeg > 135 && openFrac > 0.2
+      ? clamp(((absTwaDeg - 135) / 40) * (1 - sp.spinTwingSheet * 0.72) * (1 - sp.spinTwingGuy * 0.25), 0, 1) *
+        Math.sin(timeSec * 2.1) *
+        (1 - collapseAmount * 0.6)
+      : 0;
+
+  // Wind pressure fill (drops dramatically during collapse/blanketing/snuffing!)
+  const windFill = clamp(aws / 7.5, 0.28, 1.0);
+  const fullness = clamp(
+    windFill *
+      cut.fullnessMult *
+      (1 - blanketing * 0.68) *
+      (1 - collapseAmount * 0.62) *
+      (1 - luffCurl * 0.22) *
+      (1 - overTrim * 0.18) *
+      (0.22 + 0.78 * openFrac),
+    0.14,
+    1.18
+  );
+
+  // Effective luff round: easing tackline increases luff projection & rotation; tightening tackline straightens luff!
+  const tackLineMult = isSym
+    ? 1.0 - (sp.poleToppingLift - 0.5) * 0.25 // raising pole flattens/opens upper sym shoulders slightly
+    : lerp(1.32, 0.66, sp.spinTackLine);
+  const luffRound = cut.luffRound * hoistScale * tackLineMult * (1 - collapseAmount * 0.45);
+
+  const clewLevelError = isSym ? Math.abs(tackLocal[1] - clewLocal[1]) / 3.0 : 0;
+  const shoulderWidth = cut.smgRatio * hoistScale * (1 - sp.spinTwingSheet * 0.10);
+
+  // Cut angle-range fit bonus/penalty
+  const angleMismatch =
+    absTwaDeg < cut.idealMinTwa
+      ? clamp((cut.idealMinTwa - absTwaDeg) / 35, 0, 0.28)
+      : absTwaDeg > cut.idealMaxTwa
+        ? clamp((absTwaDeg - cut.idealMaxTwa) / 35, 0, 0.28)
+        : 0;
+
+  const luffTelltale = [0.28, 0.55, 0.80].map((v) => {
+    if (v > sockBottomV) return 0;
+    if (collapseAmount > 0.45) return -1;
+    if (luffCurl > 0.22 + (1 - v) * 0.22) return -1;
+    if (blanketing > 0.52) return 0;
+    return 1;
+  });
+  const leechTelltale = [0.28, 0.55, 0.80].map((v) => {
+    if (v > sockBottomV) return 0;
+    if (overTrim > 0.32 || sp.spinTwingSheet > 0.82) return 0;
+    if (blanketing > 0.55 || collapseAmount > 0.55) return 0;
+    return 1;
+  });
+
+  let eff = 1.0;
+  eff -= luffCurl * 0.48;
+  eff -= collapseAmount * 0.45;
+  eff -= overTrim * 0.42;
+  eff -= blanketing * 0.65;
+  eff -= angleMismatch * 0.55;
+  eff -= Math.abs(guyError) * 0.35;
+  eff -= clewLevelError * 0.18;
+  eff -= Math.abs(rollOscillation) * 0.12;
+
+  const efficiency = active && openFrac > 0.04 ? clamp(eff, 0.08, 1) : 0;
+
+  return {
+    active,
+    type: spinType,
+    cutId: cut.id,
+    snufferSock,
+    sockBottomV,
+    areaScale: cut.areaScale,
+    sfMeters,
+    smgMeters,
+    draftPos: cut.draftPos,
+    luffRound,
+    tackAnchorLocal,
+    tackLocal,
+    clewLocal,
+    headLocal,
+    sheetLeadLocal,
+    guyLeadLocal,
+    fullness,
+    shoulderWidth,
+    luffCurl,
+    collapseAmount,
+    overTrim,
+    blanketing,
+    rollOscillation,
+    efficiency,
+    luffTelltale,
+    leechTelltale,
+  };
+}
+
+function buildDiagnostics(
+  state: AppState,
+  rig: RigState,
+  main: MainAeroState,
+  genoa: GenoaAeroState,
+  spinnaker: SpinnakerAeroState,
+  absTwaDeg: number,
+  absAwaDeg: number
+): SailDiagnostic[] {
+  const list: SailDiagnostic[] = [];
+
+  if (main.active) {
+    let status: SailDiagnostic['status'] = 'optimal';
+    let summary =
+      rig.rigType === 'fractional' && state.main.backstay > 0.65
+        ? 'Mast bent & main flattened — clean leech flow'
+        : 'Clean attached flow across leech';
+
+    if (absTwaDeg < 30) {
+      status = 'alert';
+      summary = 'In irons — head-to-wind flogging';
+    } else if (main.luffingAmount > 0.35) {
+      status = 'alert';
+      summary = 'Luffing — trim mainsheet or pull traveler up';
+    } else if (main.leechHook > 0.04) {
+      status = 'warning';
+      summary = 'Leech hooked & stalled — ease leech line';
+    } else if (main.leechFlutter > 0.45) {
+      status = 'warning';
+      summary = 'Leech fluttering — snug leech line';
+    } else if (main.stallAmount > 0.38) {
+      status = 'warning';
+      summary = 'Over-trimmed / stalled — ease sheet or traveler';
+    } else if (main.luffWrinkles > 0.45) {
+      status = 'warning';
+      summary = 'Luff wrinkles & draft aft — trim halyard or cunningham';
+    } else if (state.main.backstay > 0.8 && absTwaDeg > 110) {
+      status = 'warning';
+      summary = 'Heavy backstay downwind — ease for deeper power';
+    }
+
+    const reefTag = main.reefLevel > 0 ? `Reef ${main.reefLevel} • ` : '';
+    const metrics = `${reefTag}Depth ${(main.camberDepth * 100).toFixed(1)}% @ ${(main.draftPos * 100).toFixed(0)}% • Twist ${radToDeg(main.twistRad).toFixed(0)}°`;
+    list.push({ sail: 'Mainsail', status, summary, metrics });
+  }
+
+  if (genoa.active) {
+    let status: SailDiagnostic['status'] = 'optimal';
+    let summary = genoa.furlAmount >= 0.96
+      ? 'Completely furled onto forestay'
+      : genoa.wingOnWingActive
+        ? 'Wing-on-wing — poled out in clear windward air'
+        : 'Windward & leeward telltales streaming aft';
+
+    if (genoa.furlAmount >= 0.96) {
+      status = 'optimal';
+    } else if (absTwaDeg < 30) {
+      status = 'alert';
+      summary = 'In irons — backwinding / flogging';
+    } else if (genoa.furlAmount > 0.25 && state.genoa.jibCar < 0.58) {
+      status = 'warning';
+      summary = 'Partially furled — slide jib car forward to match higher clew';
+    } else if (genoa.blanketing > 0.35) {
+      status = 'warning';
+      summary = 'Blanketed behind mainsail — enable Wing-on-Wing!';
+    } else if (genoa.wingOnWingActive && genoa.luffingAmount > 0.3) {
+      status = 'warning';
+      summary = 'Too high for Wing-on-Wing — bear away deeper';
+    } else if (genoa.luffingAmount > 0.32) {
+      status = 'alert';
+      summary =
+        genoa.windwardTelltale[2] < 0 && genoa.windwardTelltale[0] > 0
+          ? 'Upper luff breaking — move jib car forward or trim sheet'
+          : 'Windward telltales lifting — trim genoa sheet';
+    } else if (genoa.stallAmount > 0.32) {
+      status = 'warning';
+      summary =
+        genoa.leewardTelltale[2] === 0 && genoa.leewardTelltale[0] === 1
+          ? 'Upper leech closed/stalled — move jib car aft'
+          : 'Leeward telltales stalled — ease sheet or outhaul';
+    } else if (genoa.luffWrinkles > 0.45) {
+      status = 'warning';
+      summary = 'Luff scallops & draft aft — tighten halyard / cunningham';
+    } else if (state.genoa.useInhauler && state.genoa.inhauler > 0.72 && absAwaDeg > 48) {
+      status = 'warning';
+      summary = 'Inhauler choking slot — ease inhauler off the wind';
+    }
+
+    const furlTag = genoa.furlAmount > 0.02 ? `Furled ${Math.round(genoa.furlAmount * 100)}% • ` : '';
+    const metrics = `${furlTag}Depth ${(genoa.camberDepth * 100).toFixed(1)}% @ ${(genoa.draftPos * 100).toFixed(0)}% • Twist ${radToDeg(genoa.twistRad).toFixed(0)}°`;
+    list.push({ sail: 'Genoa', status, summary, metrics });
+  }
+
+  if (spinnaker.active) {
+    let status: SailDiagnostic['status'] = 'optimal';
+    let summary =
+      spinnaker.snufferSock >= 0.95
+        ? `${spinnaker.cutId} snuffed cleanly inside sock`
+        : spinnaker.snufferSock > 0.08
+          ? `Snuffer sock ${Math.round(spinnaker.snufferSock * 100)}% — controlling hoist/douse`
+          : 'Shoulders projected, luff right on edge of curl';
+
+    if (spinnaker.snufferSock >= 0.95) {
+      status = 'optimal';
+    } else if (spinnaker.snufferSock > 0.08) {
+      status = 'warning';
+    } else if (spinnaker.blanketing > 0.42) {
+      status = 'alert';
+      summary =
+        spinnaker.type === 'asym'
+          ? state.bowsprit
+            ? 'Blanketed by mainsail — heat up or ease tackline'
+            : 'Blanketed behind main — enable bowsprit or heat up'
+          : 'Shadowed by main — square pole further aft with guy';
+    } else if (spinnaker.luffCurl > 0.45) {
+      status = 'alert';
+      summary =
+        absTwaDeg < 76
+          ? 'Too close to wind for spinnaker — bear away!'
+          : 'Luff curling/collapsing — trim spinnaker sheet';
+    } else if (spinnaker.overTrim > 0.35) {
+      status = 'warning';
+      summary = 'Over-sheeted / choked exit — ease sheet until luff starts to curl';
+    } else if (Math.abs(spinnaker.rollOscillation) > 0.45) {
+      status = 'warning';
+      summary = 'Spinnaker rolling — trim sheet & guy twings down';
+    }
+
+    const fillPct = Math.round(spinnaker.fullness * 100);
+    const curlPct = Math.round(spinnaker.luffCurl * 100);
+    const hoistLabel = rig.kiteHoist === 'fractional' ? 'Frac' : 'MH';
+    const sockTag = spinnaker.snufferSock > 0.04 ? ` • Sock ${Math.round(spinnaker.snufferSock * 100)}%` : '';
+    const metrics = `${spinnaker.cutId} (${hoistLabel}) • Fill ${fillPct}% • Curl ${curlPct}%${sockTag}`;
+    list.push({ sail: 'Spinnaker', status, summary, metrics });
+  }
+
+  return list;
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+  return t * t * (3 - 2 * t);
+}
