@@ -141,8 +141,8 @@ export function sampleLocalWind(
   // Combined with constant boat speed V_b, this naturally rotates AWA aft aloft (real wind twist!).
   const hNorm = clamp(Math.max(0.8, y) / 10.0, 0.15, 1.6);
   const shearMult = Math.pow(hNorm, 0.13);
-  // Natural gust & micro-turbulence so sails visibly breathe & respond to breeze changes
-  const gust = 1.0 + 0.055 * Math.sin(ctx.timeSec * 0.95 + y * 0.18 + z * 0.12);
+  // Subtle natural gust shimmer so sails feel alive without causing rhythmic pumping
+  const gust = 1.0 + 0.018 * Math.sin(ctx.timeSec * 0.85 + y * 0.18 + z * 0.12);
   const vTw = ctx.twsMs * shearMult * gust;
 
   // Base true wind velocity vector (air moving TOWARD (-sin(twa), 0, +cos(twa)))
@@ -204,10 +204,10 @@ export function sampleLocalWind(
 
       shadowFactor = clamp(lateralMask * distFade * heightMask * (0.62 + 0.36 * blockageBoost), 0, 0.92);
 
-      // Slow wind sharply inside the mainsail's turbulent wake & inject chaotic downwind eddies!
+      // Slow wind sharply inside the mainsail's turbulent wake & inject gentle downwind eddies
       const wakeAtten = 1 - shadowFactor * 0.84;
-      const eddyX = Math.sin(ctx.timeSec * 5.2 + y * 1.15 + z * 0.8) * shadowFactor * baseSpd * 0.20;
-      const eddyY = Math.cos(ctx.timeSec * 4.3 + x * 1.3 + y * 0.85) * shadowFactor * baseSpd * 0.15;
+      const eddyX = Math.sin(ctx.timeSec * 3.8 + y * 1.15 + z * 0.8) * shadowFactor * baseSpd * 0.09;
+      const eddyY = Math.cos(ctx.timeSec * 3.1 + x * 1.3 + y * 0.85) * shadowFactor * baseSpd * 0.06;
       vx = vx * wakeAtten + eddyX;
       vy += eddyY;
       vz = vz * wakeAtten;
@@ -279,10 +279,19 @@ export function sampleLocalWind(
     ctx.spinOpenFrac > 0.25 &&
     ctx.absTwaDeg < 130
   ) {
-    // Over-sheeted reaching spinnaker exhausts into the leeward side of the mainsail luff -> real main backwind!
+    // Over-sheeted reaching spinnaker (relative to actual AWA!) exhausts into leeward side of mainsail luff -> backwind!
     const forwardMask = clamp(1 - (z - BOAT_DIMS.mastBaseZ) / 3.4, 0, 1);
     if (forwardMask > 0.02) {
-      const choke = clamp((ctx.spinSheetTightness - 0.70) * 3.6, 0, 1.2);
+      const awaDeg = Math.abs(
+        (Math.atan2(
+          ctx.twsMs * Math.sin(ctx.signedTwaRad),
+          ctx.twsMs * Math.cos(ctx.signedTwaRad) + ctx.boatSpeedMs
+        ) *
+          180) /
+          Math.PI
+      );
+      const spinTrimLimit = clamp(0.92 - ((awaDeg - 44) / 86) * 0.42, 0.56, 0.93);
+      const choke = clamp((ctx.spinSheetTightness - spinTrimLimit) * 4.2, 0, 1.2);
       const slotGap = Math.max(0, Math.abs(ctx.spinClewX) - Math.abs(x));
       const prox = clamp(1.55 - slotGap / 3.4, 0.2, 1) * forwardMask * ctx.spinOpenFrac;
       if (choke > 0.02 && prox > 0.02) {
@@ -299,13 +308,21 @@ export function sampleLocalWind(
   }
 
   // 3b. Genoa Staysail (GS) inner-slot deflection onto the lower 75% of the Mainsail luff!
-  // Over-sheeting the GS or sliding the GS lead too far forward directs exhaust straight into
-  // the leeward side of the lower mainsail -> classic GS backwinding!
+  // Measured relative to actual Apparent Wind Angle so a cleanly trimmed GS stays zero-backwind
+  // while an over-trimmed or lead-forward GS visibly backwinds the lower mainsail!
   if (sailKind === 'main' && ctx.gsActive && ctx.absTwaDeg < 138 && y < ctx.mainTopY * 0.78) {
     const forwardMask = clamp(1 - (z - BOAT_DIMS.mastBaseZ) / 2.6, 0, 1);
-    const idealGsSheet = clamp(0.86 - ((ctx.absTwaDeg - 45) / 95) * 0.62, 0.20, 0.86);
+    const awaDeg = Math.abs(
+      (Math.atan2(
+        ctx.twsMs * Math.sin(ctx.signedTwaRad),
+        ctx.twsMs * Math.cos(ctx.signedTwaRad) + ctx.boatSpeedMs
+      ) *
+        180) /
+        Math.PI
+    );
+    const idealGsSheet = clamp(0.88 - ((awaDeg - 32) / 90) * 0.65, 0.18, 0.88);
     const gsChoke = clamp(
-      (ctx.gsSheetTightness - (idealGsSheet + 0.08)) * 3.8 + Math.max(0, ctx.gsLead - 0.65) * 1.4,
+      (ctx.gsSheetTightness - (idealGsSheet + 0.08)) * 4.2 + Math.max(0, ctx.gsLead - 0.65) * 1.4,
       0,
       1.2
     );

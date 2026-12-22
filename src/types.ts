@@ -492,7 +492,7 @@ export function getSailCapabilities(state: Pick<AppState, 'mainUp' | 'foresail' 
       minTwaDeg: 72,
       maxTwaDeg: state.bowsprit ? 160 : 152,
       validPointsOfSail: [
-        { id: 'tight_reach', label: 'Tight Reach', twaDeg: 82, shortDesc: 'Tight tackline, flat luff' },
+        { id: 'tight_reach', label: 'Tight Reach', twaDeg: 88, shortDesc: 'Tight tackline, flat luff' },
         { id: 'beam_reach', label: 'Beam Reach', twaDeg: 102, shortDesc: 'Fast asymmetric reaching' },
         { id: 'broad_reach', label: 'Broad Reach', twaDeg: 132, shortDesc: 'Optimal downwind VMG' },
         { id: 'deep_reach', label: 'Deep Reach', twaDeg: deepTwa, shortDesc: 'Eased tackline, projected shoulders' },
@@ -528,7 +528,7 @@ export function getSailCapabilities(state: Pick<AppState, 'mainUp' | 'foresail' 
       minTwaDeg: 78,
       maxTwaDeg: 174,
       validPointsOfSail: [
-        { id: 'beam_reach', label: 'Beam Reach', twaDeg: 94, shortDesc: 'Pole forward, tackline snug' },
+        { id: 'beam_reach', label: 'Beam Reach', twaDeg: 102, shortDesc: 'Pole forward, tackline snug' },
         { id: 'broad_reach', label: 'Broad Reach', twaDeg: 130, shortDesc: 'Pole rotated windward' },
         { id: 'deep_reach', label: 'Deep Reach', twaDeg: 154, shortDesc: 'Tack projected clear of main' },
         { id: 'dead_run', label: 'Dead Run', twaDeg: 170, shortDesc: 'Pole squared aft for deep VMG' },

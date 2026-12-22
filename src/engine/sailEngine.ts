@@ -110,7 +110,7 @@ export class SailPhysicsEngine {
       segU: MAIN_SIM_U,
       segV: MAIN_SIM_V,
       arealDensityKgM2: 0.30,
-      velDamp: 0.966,
+      velDamp: 0.952,
       aeroLoadScale: 1.55,
       warpCompliance: 0.000005,
       weftCompliance: 0.000005,
@@ -130,7 +130,7 @@ export class SailPhysicsEngine {
       segU: GENOA_SIM_U,
       segV: GENOA_SIM_V,
       arealDensityKgM2: 0.22,
-      velDamp: 0.972,
+      velDamp: 0.958,
       aeroLoadScale: 1.60,
       warpCompliance: 0.000012,
       weftCompliance: 0.000012,
@@ -148,7 +148,7 @@ export class SailPhysicsEngine {
       segU: SPIN_SIM_U,
       segV: SPIN_SIM_V,
       arealDensityKgM2: 0.036,
-      velDamp: 0.976,
+      velDamp: 0.962,
       aeroLoadScale: 2.45,
       warpCompliance: 0.000022,
       weftCompliance: 0.000022,
@@ -165,7 +165,7 @@ export class SailPhysicsEngine {
       segU: STAYSAIL_SIM_U,
       segV: STAYSAIL_SIM_V,
       arealDensityKgM2: 0.19,
-      velDamp: 0.972,
+      velDamp: 0.958,
       aeroLoadScale: 1.55,
       warpCompliance: 0.000014,
       weftCompliance: 0.000014,
@@ -463,6 +463,25 @@ export class SailPhysicsEngine {
       weight: 1.0,
     });
 
+    // Loose-footed shelf vertical support along boom (prevents loose foot from bouncing against boom collision!)
+    const footDx = clewPos.x - gooseneck.x;
+    const footDz = clewPos.z - gooseneck.z;
+    const footLenSafe = Math.max(0.2, Math.hypot(footDx, footDz));
+    const footNx = (lee * footDz) / footLenSafe;
+    const footNz = (-lee * footDx) / footLenSafe;
+    const footCamberMeters = m.footCamber * baseFootHoriz;
+    for (let iu = 1; iu < MAIN_SIM_U; iu++) {
+      const u = iu / MAIN_SIM_U;
+      const shelfArch = evalAirfoil(u, 0.42) * footCamberMeters;
+      pins.push({
+        nodeIndex: this.mainSim.nodeIndex(iu, 0),
+        x: lerp(gooseneck.x, clewPos.x, u) + footNx * shelfArch,
+        y: gooseneck.y + boomTopOffset + boomRise * u + Math.sin(Math.PI * u) * 0.05 * (1 - state.main.outhaul),
+        z: lerp(gooseneck.z, clewPos.z, u) + footNz * shelfArch,
+        weight: 0.22,
+      });
+    }
+
     // Smooth, continuous battened laminate structural twist envelope across EVERY leech row!
     // Uses exact chopped full-sail chord at vFull = lerp(reefCutV, 1, vFrac), with outhaul
     // affecting ONLY the lower 45% of the active sail above the boom!
@@ -509,9 +528,14 @@ export class SailPhysicsEngine {
       const mp = getMastPoint(rig, mastT);
       const [cx, cy, cz] = clampMainVertexToRig(rig, pos[i3], pos[i3 + 1], pos[i3 + 2], mp[2], lee, u);
       pos[i3] = cx;
-      // Keep lower foot cleanly above the boom top surface
+      // Keep lower foot cleanly above the boom top surface AND zero rebound velocity on contact!
       const minFootY = gooseneck.y + boomTopOffset + boomRise * u;
-      pos[i3 + 1] = iv === 0 && cy < minFootY ? minFootY : cy;
+      if (iv === 0 && cy < minFootY) {
+        pos[i3 + 1] = minFootY;
+        if (this.mainSim.prevPos[i3 + 1] < minFootY) this.mainSim.prevPos[i3 + 1] = minFootY;
+      } else {
+        pos[i3 + 1] = cy;
+      }
       pos[i3 + 2] = cz;
     };
 
@@ -959,7 +983,7 @@ export class SailPhysicsEngine {
       sp.clewLocal[1] - sheetLead[1],
       sp.clewLocal[2] - sheetLead[2]
     );
-    const extraEaseSlack = clamp((0.28 - state.spinnaker.spinSheet) / 0.28, 0, 1) * 0.16;
+    const extraEaseSlack = clamp((0.28 - state.spinnaker.spinSheet) / 0.28, 0, 1) * 0.28;
     const tightStrapScale = 1.0 + extraEaseSlack - clamp((state.spinnaker.spinSheet - 0.55) / 0.45, 0, 1) * 0.16;
     const activeSheetLen = Math.max(0.85, rawSheetDist * tightStrapScale);
 
@@ -974,8 +998,11 @@ export class SailPhysicsEngine {
 
     // When sheet or twing is pulled hard on a reach/run, direct downward sheet-lead vector pulls clew cleanly down
     // toward the rail/twing height (matching real block lead geometry without pinching eased floating kites!)
+    // When sheet is trimmed hard (>0.68), direct sheet-lead vector pulls clew cleanly down toward the rail;
+    // when sheet is eased, NEVER pin the clew so the kite floats free & curls naturally!
+    const sheetTightMask = clamp((state.spinnaker.spinSheet - 0.58) / 0.35, 0, 1);
     const strapDownBlend = clamp(
-      Math.max(state.spinnaker.spinSheet - 0.68, 0) * 2.4 + state.spinnaker.spinTwingSheet * 0.28,
+      Math.max(state.spinnaker.spinSheet - 0.68, 0) * 2.4 + state.spinnaker.spinTwingSheet * 0.32 * sheetTightMask,
       0,
       0.85
     );

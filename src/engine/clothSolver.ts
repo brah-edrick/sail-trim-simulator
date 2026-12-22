@@ -606,13 +606,15 @@ export class SailClothSim {
           if (Math.abs(iuJ - iuI) === 1) {
             const uMidEdge = (iuI + iuJ) / (2 * this.segU);
             const chordBias = Math.cos(Math.PI * clamp(uMidEdge, 0, 1)); // +1 near luff, -1 near leech
-            mult *= 1 + draftShift * 0.46 * chordBias;
+            const weftGain = this.kind === 'genoa' ? 0.62 : 0.46;
+            mult *= 1 + draftShift * weftGain * chordBias;
           } else if (iuI === 0 && iuJ >= 2 && iuJ < this.segU) {
             // Matching LRA arc-length redistribution so inextensible laminate LRA allows smooth draft shift!
             const uNode = iuJ / this.segU;
             const fwdBell = Math.sin(Math.PI * clamp(uNode / 0.65, 0, 1)) * (uNode < 0.65 ? 1 : 0);
             const aftBell = Math.sin(Math.PI * clamp((uNode - 0.35) / 0.65, 0, 1)) * (uNode > 0.35 ? 1 : 0);
-            mult *= 1 + draftShift * (0.24 * fwdBell - 0.10 * aftBell);
+            const lraGain = this.kind === 'genoa' ? 0.38 : 0.30;
+            mult *= 1 + draftShift * (lraGain * fwdBell - 0.14 * aftBell);
           }
         }
         con.rest = con.baseRest * mult;
@@ -800,33 +802,35 @@ export class SailClothSim {
 
         const isCorner = (iu <= 1 || iu >= this.segU - 1) && (iv <= 1 || iv >= this.segV - 1);
         const isEdge = iu === 0 || iu === this.segU || iv === 0 || iv === this.segV;
-        const minSpd = isCorner ? 0.55 : isEdge ? 0.95 : 1.55;
+        // Low velocity thresholds catch even slow limit-cycle sail vibrations (0.2..0.8 m/s)
+        // without slowing normal unidirectional filling or billowing!
+        const minSpd = isCorner ? 0.18 : isEdge ? 0.30 : 0.45;
 
         if (spd > minSpd && prevSpd > minSpd) {
           const cosAng = (vx * pvx + vy * pvy + vz * pvz) / (spd * prevSpd);
-          if (cosAng < -0.28) {
-            // Sharp directional reversal detected!
-            const severity = clamp((-0.28 - cosAng) / 0.72, 0.25, 1.0) * (isCorner ? 0.62 : 0.42);
+          if (cosAng < -0.20) {
+            // Directional reversal detected!
+            const severity = clamp((-0.20 - cosAng) / 0.80, 0.25, 1.0) * (isCorner ? 0.65 : 0.48);
             this.oscEnergy[idx] = Math.min(1.0, this.oscEnergy[idx] + severity);
-          } else if (cosAng > 0.35) {
+          } else if (cosAng > 0.40) {
             // Smooth consistent motion -> decay detector rapidly so normal filling stays snappy!
-            this.oscEnergy[idx] *= 0.68;
+            this.oscEnergy[idx] *= 0.72;
           } else {
-            this.oscEnergy[idx] *= 0.85;
+            this.oscEnergy[idx] *= 0.88;
           }
         } else {
-          this.oscEnergy[idx] *= 0.82;
+          this.oscEnergy[idx] *= 0.86;
         }
 
         const oe = this.oscEnergy[idx];
-        if (oe > 0.26) {
-          const suppress = clamp((oe - 0.26) / 0.74, 0, 1);
-          const vKeep = 1 - suppress * (isCorner ? 0.88 : 0.72);
+        if (oe > 0.20) {
+          const suppress = clamp((oe - 0.20) / 0.80, 0, 1);
+          const vKeep = 1 - suppress * (isCorner ? 0.88 : 0.78);
           this.vel[i3] *= vKeep;
           this.vel[i3 + 1] *= vKeep;
           this.vel[i3 + 2] *= vKeep;
-          // Blend position softly back toward frameStartPos to halt cyclic jumping
-          const pBack = suppress * (isCorner ? 0.58 : 0.38);
+          // Blend position softly back toward frameStartPos to halt cyclic oscillation
+          const pBack = suppress * (isCorner ? 0.58 : 0.42);
           this.pos[i3] = lerp(this.pos[i3], this.frameStartPos[i3], pBack);
           this.pos[i3 + 1] = lerp(this.pos[i3 + 1], this.frameStartPos[i3 + 1], pBack);
           this.pos[i3 + 2] = lerp(this.pos[i3 + 2], this.frameStartPos[i3 + 2], pBack);
@@ -1086,9 +1090,20 @@ export class SailClothSim {
         const ventRetention = clamp(1 - luffLeak * 0.78 - avgShadow * 0.92, 0, 1);
         spinCavityCp = clamp(0.42 * captureFactor * (0.35 + 0.65 * avgInflow) * ventRetention, 0, 0.48);
 
-        // Reaching leech-exit choke: over-sheeting traps air in the aft pocket, causing recirculation stall!
-        const sheetChoke = clamp((windCtx.spinSheetTightness - 0.80) * 3.8, 0, 1);
-        spinLeechChoke = clamp((sheetChoke * 0.75 + avgHook * 0.85) * (1 - spinRunBlend * 0.65), 0, 1);
+        // Reaching leech-exit choke: triggers only when sheeted tighter than optimal for current AWA!
+        const awaEstDeg = Math.abs(
+          (Math.atan2(
+            windCtx.twsMs * Math.sin(windCtx.signedTwaRad),
+            windCtx.twsMs * Math.cos(windCtx.signedTwaRad) + windCtx.boatSpeedMs
+          ) *
+            180) /
+            Math.PI
+        );
+        const optimalSheet = clamp(lerp(0.86, 0.34, clamp((awaEstDeg - 44) / 116, 0, 1)), 0.30, 0.88);
+        const sheetChoke = clamp((windCtx.spinSheetTightness - (optimalSheet + 0.07)) * 4.5, 0, 1);
+        // On a curved spinnaker dome, natural exit slope is ~0.65; only extreme hooking (>0.45 above baseline) chokes!
+        const extremeHook = clamp((avgHook - 0.45) * 2.2, 0, 1);
+        spinLeechChoke = clamp((sheetChoke * 0.85 + extremeHook * 0.35) * (1 - spinRunBlend * 0.55), 0, 1);
       }
 
       this.totals.cavityStagU = spinStagU;
@@ -1173,101 +1188,119 @@ export class SailClothSim {
       let flowState: number; // +1 attached, 0 stalled, -1 luffing/curl, -2 shadow
 
       // Real Birnbaum / Glauert chordwise pressure distribution:
-      // In thin-airfoil theory, the suction pressure peak sits ~6% ahead of the geometric max-camber apex!
-      const pTarget = clamp(this.targetDraftPos - 0.06, 0.24, 0.52);
+      // In thin-airfoil theory, the suction pressure peak sits ~7-9% ahead of the geometric max-camber apex!
+      const pTarget = clamp(this.targetDraftPos - (this.kind === 'genoa' ? 0.095 : 0.075), 0.19, 0.52);
       const suctionExp = Math.log(0.5) / Math.log(pTarget);
       const airfoilSuction =
         this.kind === 'spinnaker'
           ? 0.72 + 0.56 * Math.sin(Math.PI * clamp(uMid, 0.02, 0.98))
-          : 0.30 + 1.24 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), suctionExp));
+          : 0.28 + 1.28 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), suctionExp));
 
-      const luffThresholdDeg = this.kind === 'spinnaker' ? 6.5 : 3.5;
+      const luffThresholdDeg = this.kind === 'spinnaker' ? 8.2 : 3.5;
       const stallThresholdDeg = this.kind === 'spinnaker' ? 58 : 28;
 
-      // On a spinnaker, real luff curl initiates when chord AoA drops close to the wind (< 14°) AND
-      // the curved leading edge rotates past the apparent wind (entryAoADeg < -36° at u < 0.30).
-      // Gating by chordAoADeg prevents full-shouldered Sym kites (with naturally curved 50° shoulders)
-      // from falsely curling when properly trimmed at healthy positive AoA!
-      const isSpinLuffCurling =
+      // Smooth continuous aerodynamic pressure across attached / stall / luff / wake regimes
+      // (eliminates hard step discontinuities that previously caused slow limit-cycle sail vibration!)
+      const liftFactor = isDownwindDrag
+        ? clamp(0.62 + 0.72 * sinChordA, 0.42, 1.35)
+        : clamp(0.32 + 2.8 * sinChordA, 0.32, 1.42);
+      const attachedCp = liftFactor * airfoilSuction;
+      const stallBlend = isDownwindDrag
+        ? 0
+        : clamp((chordAoADeg - (stallThresholdDeg - 3.0)) / 9.0, 0, 1);
+      const stallDepth = clamp((chordAoADeg - stallThresholdDeg) / 20, 0, 1);
+      const stalledCp = lerp(1.32, 0.92, stallDepth) * (0.65 + 0.45 * uMid);
+
+      let baseCp = lerp(attachedCp, stalledCp, stallBlend);
+      flowState = stallBlend > 0.55 ? 0 : 1;
+
+      if (uMid > 0.72 && stripLeechHook[ivRow] > 0.25 && !isDownwindDrag) {
+        flowState = 0;
+        baseCp *= 0.68;
+      }
+
+      // Smooth luffing / negative-incidence blend (gradual transition over 6 deg instead of binary cliff!)
+      const luffBlend = clamp((luffThresholdDeg + 2.0 - chordAoADeg) / 6.0, 0, 1);
+      if (luffBlend > 0.01) {
+        const deficit = clamp((luffThresholdDeg - chordAoADeg) / (this.kind === 'spinnaker' ? 18 : 11), 0, 1.4);
+        const luffEdgeMask = Math.pow(clamp(1 - uMid / 0.42, 0, 1), 1.3);
+        const midFlog = Math.sin(uMid * 9 - windCtx.timeSec * 9.5 + vMid * 4.5) * 0.24 * deficit;
+        const luffCp =
+          uMid < 0.38
+            ? -0.90 * deficit * luffEdgeMask + midFlog * 0.35
+            : Math.max(-0.18, 0.35 * (1 - deficit * 0.75) * airfoilSuction + midFlog);
+        baseCp = lerp(baseCp, luffCp, luffBlend);
+        if (luffBlend > 0.45 && (uMid < 0.38 || deficit > 0.65)) {
+          flowState = -1;
+        }
+      }
+
+      // Smooth spinnaker leading-edge luff curl blend (gates at chordAoA < 11.5° so flat tight-reach A3
+      // stays cleanly attached while over-eased kites curl crisply!)
+      let spinCurlBlend = 0;
+      if (
         this.kind === 'spinnaker' &&
         uMid < 0.30 &&
         vMid > 0.15 &&
         vMid < 0.92 &&
-        chordAoADeg < 14 &&
-        entryAoADeg < -36 &&
-        windCtx.absTwaDeg < 156;
-
-      if (wSample.shadowFactor > 0.42) {
-        // Inside the mainsail's 3D turbulent wake shadow: inflation pressure collapses & eddy buffeting takes over!
-        const wakeDepth = clamp((wSample.shadowFactor - 0.42) / 0.48, 0, 1);
-        const eddyBuffet =
-          Math.sin(windCtx.timeSec * 7.5 + vMid * 5.5 + uMid * 4.2) * 0.22 * wakeDepth;
-        cpPressure = lerp(0.18, -0.06, wakeDepth) * Math.max(0.2, sinChordA) + eddyBuffet;
-        flowState = -2;
-      } else if (isSpinLuffCurling) {
-        // REAL SPINNAKER LUFF CURL: Negative pressure right at the curved leading edge folds it inward!
-        const curlDeficit = clamp((-34 - entryAoADeg) / 24, 0.18, 1.3);
-        const edgeMask = Math.pow(clamp(1 - uMid / 0.32, 0, 1), 1.25);
-        const ripple = Math.sin(windCtx.timeSec * 10 + vMid * 6) * 0.18;
-        cpPressure = -0.82 * curlDeficit * edgeMask + ripple * curlDeficit;
-        flowState = -1;
-      } else if (chordAoADeg < luffThresholdDeg) {
-        const deficit = clamp((luffThresholdDeg - chordAoADeg) / (this.kind === 'spinnaker' ? 18 : 11), 0, 1.4);
-        const luffEdgeMask = Math.pow(clamp(1 - uMid / 0.42, 0, 1), 1.3);
-        const midFlog = Math.sin(uMid * 9 - windCtx.timeSec * 12 + vMid * 4.5) * 0.42 * deficit;
-
-        if (uMid < 0.38) {
-          cpPressure = -0.95 * deficit * luffEdgeMask + midFlog * 0.4;
-          flowState = -1;
-        } else {
-          cpPressure = Math.max(-0.2, 0.35 * (1 - deficit * 0.75) * airfoilSuction + midFlog);
-          flowState = deficit > 0.65 ? -1 : 1;
+        windCtx.absTwaDeg < 156
+      ) {
+        const chordGate = clamp((15.0 - chordAoADeg) / 4.5, 0, 1);
+        const entryGate = clamp((-28 - entryAoADeg) / 14, 0, 1);
+        spinCurlBlend = chordGate * entryGate;
+        if (spinCurlBlend > 0.02) {
+          const edgeMask = Math.pow(clamp(1 - uMid / 0.32, 0, 1), 1.25);
+          const ripple = Math.sin(windCtx.timeSec * 6.5 + vMid * 6) * 0.07;
+          const curlCp = -0.82 * (0.28 + 0.95 * entryGate) * edgeMask + ripple * spinCurlBlend;
+          baseCp = lerp(baseCp, curlCp, spinCurlBlend);
+          if (spinCurlBlend > 0.40) flowState = -1;
         }
-      } else if (chordAoADeg <= stallThresholdDeg || isDownwindDrag) {
-        const liftFactor = isDownwindDrag
-          ? clamp(0.62 + 0.72 * sinChordA, 0.42, 1.35)
-          : clamp(0.32 + 2.8 * sinChordA, 0.32, 1.42);
-        // Smoothly attenuate pressure as a sail begins entering partial wake shadow (0.12..0.42)
-        const partialShadowAtten = clamp(1 - wSample.shadowFactor * 1.15, 0.28, 1.0);
-        cpPressure = liftFactor * airfoilSuction * partialShadowAtten;
-        flowState = 1;
-
-        if (uMid > 0.72 && stripLeechHook[ivRow] > 0.25 && !isDownwindDrag) {
-          flowState = 0;
-          cpPressure *= 0.68;
-        }
-      } else {
-        const stallDepth = clamp((chordAoADeg - stallThresholdDeg) / 20, 0, 1);
-        cpPressure = lerp(1.38, 0.92, stallDepth) * (0.65 + 0.45 * uMid);
-        flowState = 0;
       }
+
+      // Smooth wake-shadow attenuation & soft eddy buffeting (no jump at shadowFactor = 0.42!)
+      const shadowBlend = clamp((wSample.shadowFactor - 0.18) / 0.42, 0, 1);
+      if (shadowBlend > 0.01) {
+        const eddyBuffet =
+          Math.sin(windCtx.timeSec * 4.8 + vMid * 5.0 + uMid * 3.8) * 0.05 * shadowBlend;
+        const wakeCp = lerp(0.16, -0.02, shadowBlend) * Math.max(0.2, sinChordA) + eddyBuffet;
+        cpPressure = lerp(baseCp * (1 - wSample.shadowFactor * 0.45), wakeCp, shadowBlend);
+        if (wSample.shadowFactor > 0.42) flowState = -2;
+      } else {
+        cpPressure = baseCp * clamp(1 - wSample.shadowFactor * 0.85, 0.35, 1.0);
+      }
+
+      // Continuous attachment weight (eliminates hard binary flips at shadow/curl boundaries!)
+      const smoothAttach =
+        clamp(1 - shadowBlend, 0, 1) *
+        clamp(1 - luffBlend, 0, 1) *
+        clamp(1 - spinCurlBlend, 0, 1);
 
       // Add internal spinnaker cavity dome pressurization (Pascal equalization inside concave bowl,
       // venting smoothly to ambient atmospheric pressure at the 4 open edges: luff, leech, foot, head!)
-      if (this.kind === 'spinnaker' && spinCavityCp > 0.01 && flowState >= 0) {
+      if (this.kind === 'spinnaker' && spinCavityCp > 0.01 && smoothAttach > 0.02) {
         const edgeVentU = Math.sin(Math.PI * clamp(uMid, 0.02, 0.98));
         const edgeVentV = Math.sin(Math.PI * clamp(vMid, 0.02, 0.98));
         // Higher dome equalization toward center & upper shoulders on deep runs
         const domeEnv = Math.pow(edgeVentU * edgeVentV, 0.45);
-        cpPressure += spinCavityCp * domeEnv * (0.45 + 0.55 * spinRunBlend);
+        cpPressure += spinCavityCp * domeEnv * (0.45 + 0.55 * spinRunBlend) * smoothAttach;
 
         // Choked aft exit recirculation when reaching over-sheeted: aft cavity slows & stalls!
         if (spinLeechChoke > 0.22 && uMid > 0.58) {
           const aftMask = clamp((uMid - 0.58) / 0.38, 0, 1) * spinLeechChoke;
-          const swirlRipple = Math.sin(windCtx.timeSec * 9.5 + vMid * 7.0 - uMid * 5.0) * 0.16 * aftMask;
+          const swirlRipple = Math.sin(windCtx.timeSec * 6.5 + vMid * 6.0 - uMid * 4.5) * 0.06 * aftMask;
           cpPressure = cpPressure * (1 - aftMask * 0.25) + swirlRipple;
           if (aftMask > 0.48) flowState = 0;
         }
       }
 
-      // Directional aerodynamic damping:
-      // - When cloth is actively FILLING in the direction of wind pressure (clothVn * cpPressure > 0),
-      //   air rushes into the canopy with light resistance -> crisp, snappy, realistic fill!
-      // - When cloth rebounds/oscillates AGAINST wind pressure, strong fluid added-mass damping catches it smoothly!
-      const baseDampGain = this.kind === 'spinnaker' ? 1.15 : 1.35;
+      // Well-damped directional aerodynamic fluid damping:
+      // Snappy filling (0.68x) while solidly damping membrane oscillation & rebound (1.55x)!
+      const baseDampGain = this.kind === 'spinnaker' ? 1.85 : 2.15;
       const isFillingWithWind = clothVn * cpPressure > 0;
-      const effDampGain = isFillingWithWind ? baseDampGain * 0.32 : baseDampGain * 1.30;
-      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(1.8, relSpd * effDampGain);
+      const effDampGain = isFillingWithWind ? baseDampGain * 0.68 : baseDampGain * 1.55;
+      // Extra damping on tiny upper-head spinnaker triangles near the head shackle to prevent high-v whipping
+      const headCalm = this.kind === 'spinnaker' && vMid > 0.74 ? 1 + (vMid - 0.74) * 7.5 : 1.0;
+      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(3.0, relSpd * effDampGain) * headCalm;
       const normalForceMag = q * area * cpPressure * this.config.aeroLoadScale + dampForce;
 
       // Apply internal inflation pressure strictly along the TRUE outward normal on spinnakers
@@ -1285,18 +1318,15 @@ export class SailClothSim {
       let fz = dirZ * normalForceMag + q * area * dragTan * (rvz / relSpd);
 
       // Real Spinnaker Upward Aerodynamic Lift Vector:
-      // Ramps cleanly from faint drift at 5 kt TWS to full canopy dome lift right at ~9-10 kt TWS,
-      // picking up the clew & sheets skyward at 10 kt and dropping under gravity when collapsed!
-      if (this.kind === 'spinnaker' && normalForceMag > 0 && flowState >= 0 && spinCavityCp > 0.08) {
+      // Smoothly gated by continuous flow attachment & breeze speed (zero shadow-edge toggle bouncing!)
+      if (this.kind === 'spinnaker' && normalForceMag > 0 && spinCavityCp > 0.06 && smoothAttach > 0.02) {
         const breezeLiftRamp = clamp((relSpd - 1.35) / 1.55, 0.12, 1.0);
-        const upLiftGain = (0.30 + 0.18 * vMid) * clamp((spinCavityCp - 0.06) / 0.26, 0, 1) * breezeLiftRamp;
+        const upLiftGain = (0.30 + 0.18 * vMid) * clamp((spinCavityCp - 0.06) / 0.26, 0, 1) * breezeLiftRamp * smoothAttach;
         fy += normalForceMag * upLiftGain;
       }
 
       // Internal Spinnaker Surface Outflow Shear:
-      // Caught air accelerating radially along the concave inside of the nylon from stagnation (uStag, vStag)
-      // out toward the escaping edges applies gentle tangential scrubbing that broadens shoulders & arches the foot!
-      if (this.kind === 'spinnaker' && spinCavityCp > 0.04 && flowState >= 0) {
+      if (this.kind === 'spinnaker' && spinCavityCp > 0.04 && smoothAttach > 0.02) {
         const duOut = uMid - spinStagU;
         const dvOut = vMid - spinStagV;
         // On reaches, internal air sweeps primarily aft (+u toward leech); on deep runs, it fans out radially in 3D!
@@ -1329,13 +1359,13 @@ export class SailClothSim {
         fz += (tUz * wu + tVz * wv) * shearMag;
       }
 
-      // Trailing-edge vortex flutter when leech line is slack or stalled
-      if (uMid > 0.80 && (this.leechTapeScale > 1.015 || flowState === 0)) {
+      // Trailing-edge vortex flutter when leech line is slack or stalled (crisp subtle flutter without slow sail wobble)
+      if (uMid > 0.84 && (this.leechTapeScale > 1.015 || flowState === 0)) {
         const flutterAmp =
-          (this.leechTapeScale > 1.015 ? (this.leechTapeScale - 1.015) * 16 : 0.22) *
+          (this.leechTapeScale > 1.015 ? (this.leechTapeScale - 1.015) * 12 : 0.09) *
           q *
           area *
-          0.28;
+          0.22;
         const vortex = Math.sin(windCtx.timeSec * 22 + my * 3.8 + uMid * 9);
         fx += sOutX * flutterAmp * vortex;
         fz += sOutZ * flutterAmp * vortex;

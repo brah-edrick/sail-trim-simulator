@@ -386,6 +386,8 @@ export function getStaysailStayPoint(
 
 /**
  * Generate ideal baseline trim settings for a given rig, sail combo, unsigned TWA, and TWS.
+ * Computes the TRUE Apparent Wind Angle (AWA) & Speed (AWS) from the polar first,
+ * so every sail (Main, Genoa, Spinnaker, GS) is trimmed accurately to the real apparent wind!
  */
 export function computeIdealTrim(
   rigType: RigType,
@@ -399,75 +401,123 @@ export function computeIdealTrim(
   spinnaker: AppState['spinnaker'];
   staysail: AppState['staysail'];
 } {
-  const windFactor = clamp((twsKnots - 6) / 20, 0, 1);
-  const upwindness = clamp(1 - (absTwaDeg - 40) / 130, 0, 1);
-  const reaching = clamp(1 - Math.abs(absTwaDeg - 95) / 55, 0, 1);
+  // 1. Estimate true Apparent Wind (AWA & AWS) for this exact rig & sail combo!
+  const caps = {
+    hasMain: true,
+    hasGenoa: foresail === 'genoa',
+    spinnaker: (foresail === 'asym' || foresail === 'sym' || foresail === 'asym_pole' ? foresail : 'none') as
+      | 'none'
+      | 'asym'
+      | 'sym'
+      | 'asym_pole',
+    canTack: true,
+    canGybe: true,
+    minTwaDeg: 35,
+    maxTwaDeg: 178,
+    validPointsOfSail: [],
+  };
+  const polarEst = computePolarBase(caps, rigType, bowsprit, false, absTwaDeg, twsKnots);
+  const awEst = computeApparentWind(twsKnots, degToRad(absTwaDeg), polarEst * 0.90);
+  const absAwaDeg = awEst.absAwaDeg;
+  const awsKnots = awEst.aws;
 
-  // Leave ample headroom above ideal trim so the user can always trim harder (even over-trim/choke!) in every scenario
-  const mainSheet = clamp(lerp(0.08, 0.84, Math.pow(upwindness, 0.85)), 0.05, 0.90);
+  const windFactor = clamp((awsKnots - 7) / 20, 0, 1);
+  const awaUpwind = clamp(1 - (absAwaDeg - 28) / 96, 0, 1);
+  const reaching = clamp(1 - Math.abs(absAwaDeg - 72) / 48, 0, 1);
+
+  // 2. Mainsail: Trim boom directly to Apparent Wind Angle so aoaMid hits the sweet spot (~18..26 deg)!
+  const estMaxBoomDeg = 64;
+  const isMainDrag = absAwaDeg > 116;
+  const idealMainAoa = isMainDrag ? 70 : lerp(18, 25, clamp((absAwaDeg - 28) / 78, 0, 1));
+  const estMainTwist = lerp(10, 14, clamp((absAwaDeg - 30) / 85, 0, 1));
+  const targetBoomDeg = isMainDrag
+    ? estMaxBoomDeg - 1.5
+    : clamp(absAwaDeg - idealMainAoa - estMainTwist * 0.45, 5.5, estMaxBoomDeg - 2.0);
+
   const traveler =
-    absTwaDeg < 55
-      ? lerp(0.42, -0.05, windFactor)
-      : absTwaDeg < 80
-        ? lerp(-0.25, -0.65, (absTwaDeg - 55) / 25)
+    absAwaDeg < 38
+      ? lerp(0.45, 0.0, windFactor)
+      : absAwaDeg < 58
+        ? lerp(-0.15, -0.75, (absAwaDeg - 38) / 20)
         : -0.95;
-  const mainCunningham = clamp(windFactor * 0.65 * (0.4 + 0.6 * upwindness), 0.05, 0.85);
-  const mainHalyard = clamp(0.74 + windFactor * 0.22, 0.72, 0.96);
+
+  // Invert solveMainsail boom formula: boomMag = lerp(maxBoom, 1.5, mainSheet) - traveler*11.5*(0.35+0.65*mainSheet)
+  const kA = estMaxBoomDeg - 1.5 + traveler * 11.5 * 0.65;
+  const mainSheet = clamp((estMaxBoomDeg - traveler * 11.5 * 0.35 - targetBoomDeg) / Math.max(10, kA), 0.04, 0.92);
+
+  const mainCunningham = clamp(windFactor * 0.62 * (0.35 + 0.65 * awaUpwind), 0.04, 0.85);
+  const mainHalyard = clamp(0.76 + windFactor * 0.20, 0.74, 0.96);
   const outhaul = clamp(
-    upwindness > 0.65 ? 0.62 + windFactor * 0.32 : lerp(0.35, 0.65, windFactor),
-    0.25,
+    awaUpwind > 0.65 ? 0.62 + windFactor * 0.32 : lerp(0.36, 0.66, windFactor),
+    0.26,
     0.95
   );
   const boomVang = clamp(
-    absTwaDeg < 60
-      ? 0.20 + windFactor * 0.55
-      : lerp(0.55, 0.75, (absTwaDeg - 60) / 110) * (0.7 + 0.3 * windFactor),
-    0.15,
-    0.85
+    absAwaDeg < 44
+      ? 0.24 + windFactor * 0.46
+      : lerp(0.74, 0.86, clamp((absAwaDeg - 44) / 85, 0, 1)) * (0.88 + 0.12 * windFactor),
+    0.20,
+    0.88
   );
   const leechLine = 0.44;
-  // Masthead rigs carry slightly higher baseline backstay upwind for forestay tension
   const backstay = clamp(
-    upwindness * ((rigType === 'masthead' ? 0.38 : 0.26) + windFactor * 0.55) + (1 - upwindness) * 0.12,
+    awaUpwind * ((rigType === 'masthead' ? 0.38 : 0.26) + windFactor * 0.52) + (1 - awaUpwind) * 0.12,
     0.08,
-    0.92
+    0.90
   );
   const mastRake = rigType === 'fractional' ? 0.15 : 0.06;
 
-  // Genoa ideal (leaves ample headroom up to 1.0 to strap tighter or over-trim!)
-  const jibSheet = clamp(lerp(0.14, 0.78, Math.pow(upwindness, 0.8)), 0.12, 0.86);
-  const jibCunningham = clamp(windFactor * 0.55, 0.05, 0.75);
-  const jibHalyard = clamp(0.75 + windFactor * 0.22, 0.72, 0.96);
-  const jibCar = clamp(lerp(0.58, 0.36, windFactor) + reaching * 0.08, 0.25, 0.75);
-  const useInhauler = absTwaDeg <= 56;
-  const inhauler = useInhauler ? clamp(lerp(0.58, 0.25, windFactor), 0.15, 0.75) : 0;
-  const useOuthauler = absTwaDeg >= 72 && absTwaDeg <= 145;
-  const outhauler = useOuthauler ? clamp(0.45 + reaching * 0.40, 0.2, 0.9) : 0;
+  // 3. Genoa: Trim sheeting angle directly to Apparent Wind Angle!
+  const useInhauler = absAwaDeg <= 38;
+  const inhauler = useInhauler ? clamp(lerp(0.50, 0.20, windFactor), 0.12, 0.65) : 0;
+  const useOuthauler = absAwaDeg >= 52 && absTwaDeg <= 148;
+  const outhauler = useOuthauler ? clamp(0.45 + clamp((absAwaDeg - 52) / 55, 0, 1) * 0.48, 0.25, 0.94) : 0;
+  const jibCar = clamp(lerp(0.56, 0.38, windFactor) + reaching * 0.06, 0.28, 0.70);
+  const idealJibAoa = absAwaDeg > 115 ? 60 : lerp(17, 24, clamp((absAwaDeg - 26) / 75, 0, 1));
+  const estJibTwist = 12 + (0.5 - jibCar) * 16;
+  const targetJibDeg = clamp(absAwaDeg - idealJibAoa - estJibTwist * 0.45, 7.5, 62);
+  const latShift = (useOuthauler ? outhauler * 11 : 0) - (useInhauler ? inhauler * 5.5 : 0);
+  const jibSheet = clamp((62 - (targetJibDeg - latShift)) / (62 - 4.5), 0.06, 0.88);
+  const jibCunningham = clamp(windFactor * 0.52, 0.05, 0.75);
+  const jibHalyard = clamp(0.76 + windFactor * 0.20, 0.74, 0.96);
 
-  // Spinnaker ideal
-  const spinNorm = clamp((absTwaDeg - 92) / 84, 0, 1);
+  // 4. Spinnaker: Trim sheet & guy directly to Apparent Wind Angle so tight reaches stay crisp & filled
+  //    without curling OR choking, and deep runs square smoothly into clear air!
+  const spinAwaNorm = clamp((absAwaDeg - 44) / 118, 0, 1);
+  const spinTwaNorm = clamp((absTwaDeg - 88) / 86, 0, 1);
   const spinGuy =
     foresail === 'sym'
-      ? clamp(lerp(0.02, 0.90, Math.pow(spinNorm, 2.25)), 0.02, 0.92)
+      ? clamp(lerp(0.04, 0.90, Math.pow(spinTwaNorm, 1.85)), 0.04, 0.92)
       : foresail === 'asym_pole'
-        ? clamp(lerp(0.05, 0.90, Math.pow(spinNorm, 1.45)), 0.05, 0.92)
+        ? clamp(lerp(0.03, 0.88, Math.pow(spinTwaNorm, 1.45)), 0.03, 0.90)
         : 0.5;
   const spinSheet =
     foresail === 'sym'
-      ? clamp(lerp(0.84, 0.32, Math.pow(spinNorm, 0.85)), 0.22, 0.88)
-      : clamp(lerp(0.78, 0.32, spinNorm), 0.22, 0.84);
+      ? clamp(lerp(0.86, 0.34, Math.pow(spinAwaNorm, 0.88)), 0.28, 0.88)
+      : foresail === 'asym_pole'
+        ? clamp(lerp(0.92, 0.34, Math.pow(spinAwaNorm, 0.82)), 0.28, 0.93)
+        : clamp(lerp(0.92, 0.34, Math.pow(spinAwaNorm, 0.86)), 0.28, 0.93);
   const spinTackLine =
     foresail === 'asym'
-      ? clamp(lerp(0.92, bowsprit ? 0.24 : 0.14, Math.pow(spinNorm, 0.85)), 0.12, 0.95)
-      : clamp(lerp(0.85, 0.45, spinNorm), 0.35, 0.9);
-  const spinHalyard = clamp(lerp(0.97, 0.86, spinNorm), 0.82, 0.98);
+      ? clamp(lerp(0.98, bowsprit ? 0.24 : 0.14, Math.pow(spinTwaNorm, 0.85)), 0.14, 0.98)
+      : clamp(lerp(0.98, 0.55, spinTwaNorm), 0.45, 0.98);
+  const spinHalyard = clamp(lerp(0.98, 0.89, spinTwaNorm), 0.86, 0.98);
   const spinTwingSheet =
     foresail === 'sym'
-      ? clamp(lerp(0.38, 0.58, spinNorm) + windFactor * 0.14, 0.25, 0.82)
-      : clamp(lerp(0.12, 0.58, spinNorm) + windFactor * 0.18, 0.08, 0.82);
-  const spinTwingGuy = clamp(0.55 + spinNorm * 0.35, 0.45, 0.95);
-  const poleToppingLift = clamp(lerp(0.36, 0.58, spinNorm), 0.30, 0.72);
-  const poleCar = clamp(lerp(0.34, 0.58, spinNorm), 0.28, 0.72);
+      ? clamp(lerp(0.32, 0.72, spinTwaNorm) + windFactor * 0.12, 0.24, 0.86)
+      : foresail === 'asym_pole'
+        ? clamp(lerp(0.38, 0.68, spinTwaNorm) + windFactor * 0.12, 0.26, 0.84)
+        : clamp(lerp(0.24, 0.66, spinTwaNorm) + windFactor * 0.14, 0.14, 0.84);
+  const spinTwingGuy = clamp(0.62 + spinTwaNorm * 0.30, 0.52, 0.95);
+  const poleToppingLift = clamp(lerp(0.38, 0.58, spinTwaNorm), 0.32, 0.70);
+  const poleCar = clamp(lerp(0.36, 0.58, spinTwaNorm), 0.30, 0.70);
+
+  // 5. Genoa Staysail (GS): Trim strictly to Apparent Wind Angle so it stays attached & parallel in the slot!
+  const gsLead = clamp(lerp(0.48, 0.36, windFactor), 0.30, 0.54);
+  const idealGsAoa = lerp(16, 20, clamp((absAwaDeg - 35) / 60, 0, 1));
+  const estGsTwist = 10 + (0.5 - gsLead) * 12;
+  const targetGsDeg = clamp(absAwaDeg - idealGsAoa - estGsTwist * 0.45, 11, 58);
+  const gsSheet = clamp((64 - (targetGsDeg + (gsLead - 0.5) * 5)) / (64 - 6.5), 0.12, 0.86);
 
   return {
     main: {
@@ -505,9 +555,9 @@ export function computeIdealTrim(
       poleCar,
     },
     staysail: {
-      gsSheet: clamp(lerp(0.22, 0.84, Math.pow(upwindness, 0.75)), 0.18, 0.90),
-      gsHalyard: clamp(0.76 + windFactor * 0.20, 0.72, 0.96),
-      gsLead: clamp(lerp(0.55, 0.42, windFactor), 0.30, 0.72),
+      gsSheet,
+      gsHalyard: clamp(0.76 + windFactor * 0.20, 0.74, 0.96),
+      gsLead,
     },
   };
 }
