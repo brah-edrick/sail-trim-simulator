@@ -1244,7 +1244,8 @@ function solveSpinnaker(
 
   // Luff curl behavior differs between reaching (crisp/sensitive) and dead running (parachute mode on Sym)
   const reachSensitivity = isSym ? clamp(1 - (absTwaDeg - 135) / 42, 0.22, 1.0) : 1.0;
-  const tooHighError = clamp((cut.idealMinTwa - 6 - absTwaDeg) / 24, 0, 1);
+  const hardMinTwa = isSym ? 88 : 74;
+  const tooHighError = clamp((hardMinTwa - absTwaDeg) / 18, 0, 1);
   const sheetEaseCurl = clamp((idealSheet - sp.spinSheet - 0.03) * 2.5 * reachSensitivity, 0, 1);
   const overSquaredPoleCurl =
     isSym && absTwaDeg < 135 ? clamp((sp.spinGuy - idealGuy - 0.22) * 1.8, 0, 0.85) : 0;

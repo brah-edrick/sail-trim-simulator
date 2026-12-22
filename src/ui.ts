@@ -147,17 +147,33 @@ export function initUI(state: AppState, actions: UIActions): UIController {
     const sign = state.signedTwaDeg >= 0 ? 1 : -1;
     const abs = Math.abs(state.signedTwaDeg);
     if (abs < caps.minTwaDeg || abs > caps.maxTwaDeg) {
-      // Snap cleanly to the nearest valid point of sail!
-      let best = caps.validPointsOfSail[0];
-      let bestDist = Infinity;
-      for (const p of caps.validPointsOfSail) {
-        const d = Math.abs(p.twaDeg - abs);
-        if (d < bestDist) {
-          bestDist = d;
-          best = p;
+      // When switching from upwind to a spinnaker, land in its prime downwind sweet spot
+      // rather than the extreme tight-reach edge!
+      if (abs < caps.minTwaDeg && caps.spinnaker !== 'none') {
+        const preferred = caps.spinnaker === 'sym' ? 155 : 135;
+        let best = caps.validPointsOfSail[0];
+        let bestDist = Infinity;
+        for (const p of caps.validPointsOfSail) {
+          const d = Math.abs(p.twaDeg - preferred);
+          if (d < bestDist) {
+            bestDist = d;
+            best = p;
+          }
         }
+        state.signedTwaDeg = sign * best.twaDeg;
+      } else {
+        // Snap cleanly to the nearest valid point of sail!
+        let best = caps.validPointsOfSail[0];
+        let bestDist = Infinity;
+        for (const p of caps.validPointsOfSail) {
+          const d = Math.abs(p.twaDeg - abs);
+          if (d < bestDist) {
+            bestDist = d;
+            best = p;
+          }
+        }
+        state.signedTwaDeg = sign * best.twaDeg;
       }
-      state.signedTwaDeg = sign * best.twaDeg;
       state.worldWindFromRad = degToRad(state.signedTwaDeg) - state.boatHeadingRad;
     }
     if (autoTrim) {
@@ -767,13 +783,60 @@ export function initUI(state: AppState, actions: UIActions): UIController {
       }
       if (d.sail === 'Spinnaker' && live.spinProfiles.length >= 2) {
         const mid = live.spinProfiles[1];
+        const sp = phys.spinnaker;
         const shadowPct = Math.round(live.spinTotals.shadowFrac * 100);
         const curlPct = Math.round(live.spinTotals.luffingFrac * 100);
         const hoistLabel = phys.rig.kiteHoist === 'fractional' ? 'Frac' : 'MH';
-        const sockTag = phys.spinnaker.snufferSock > 0.04 ? ` • Sock ${Math.round(phys.spinnaker.snufferSock * 100)}%` : '';
+        const sockPct = Math.round(sp.snufferSock * 100);
+        const sockTag = sp.snufferSock > 0.04 ? ` • Sock ${sockPct}%` : '';
+        const cut = sp.type === 'sym' ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
+
+        // Drive spinnaker status & coaching directly from LIVE simulated cloth physics!
+        let status: 'optimal' | 'warning' | 'alert' = 'optimal';
+        let summary = 'Full pressurized canopy — clean attached flow';
+
+        if (sp.snufferSock >= 0.95) {
+          status = 'optimal';
+          summary = `${sp.cutId} snuffed cleanly inside sock`;
+        } else if (sp.snufferSock > 0.08) {
+          status = 'warning';
+          summary = `Snuffer sock ${sockPct}% — controlling hoist/douse`;
+        } else if (live.spinTotals.shadowFrac > 0.45) {
+          status = 'alert';
+          summary =
+            sp.type === 'asym'
+              ? state.bowsprit
+                ? 'Blanketed by mainsail wake — heat up or ease tackline'
+                : 'Blanketed behind main — extend bowsprit or heat up'
+              : 'Blanketed by mainsail wake — square pole aft with guy';
+        } else if (live.spinTotals.luffingFrac > 0.45) {
+          status = 'alert';
+          summary =
+            phys.absTwaDeg < 82
+              ? 'Too close to wind for spinnaker — bear away!'
+              : `Luff curling/collapsing (${curlPct}%) — trim spinnaker sheet`;
+        } else if (live.spinTotals.luffingFrac > 0.14) {
+          status = 'warning';
+          summary = `Luff starting to curl (${curlPct}%) — snug spinnaker sheet`;
+        } else if (sp.overTrim > 0.40) {
+          status = 'warning';
+          summary = 'Over-sheeted / choked exit — ease sheet until luff dances';
+        } else if (phys.absTwaDeg < cut.idealMinTwa - 10) {
+          status = 'warning';
+          summary =
+            sp.type === 'sym'
+              ? `Tight angle for ${sp.cutId} — switch to S3 reacher or bear away`
+              : `Tight angle for ${sp.cutId} — switch to A3/A1 reacher or bear away`;
+        } else if (Math.abs(sp.rollOscillation) > 0.55) {
+          status = 'warning';
+          summary = 'Spinnaker rolling — trim sheet & guy twings down';
+        }
+
         return {
           ...d,
-          metrics: `${phys.spinnaker.cutId} (${hoistLabel}) • Camber ${mid.depthPct.toFixed(0)}% • Curl ${curlPct}%${shadowPct > 25 ? ` • Shadow ${shadowPct}%` : ''}${sockTag}`,
+          status,
+          summary,
+          metrics: `${sp.cutId} (${hoistLabel}) • Camber ${mid.depthPct.toFixed(0)}% • Curl ${curlPct}%${shadowPct > 25 ? ` • Shadow ${shadowPct}%` : ''}${sockTag}`,
         };
       }
       return d;
