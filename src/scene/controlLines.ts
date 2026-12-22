@@ -412,7 +412,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
 
     // Spinnaker sheet shows realistic gravity catenary sag in ultra-light air / collapse,
     // and snaps taut & lifted skyward right at ~10 kt TWS when the kite picks up the sheets!
-    const sheetLoad = clamp(engine.telemetry.spinFillFactor * clamp((state.twsKnots - 4) / 5.5, 0, 1), 0, 1);
+    const sheetLoad = clamp(engine.telemetry.spinFillFactor * clamp((phys.effectiveTwsKnots - 4) / 5.5, 0, 1), 0, 1);
     const sheetSag = (1 - sheetLoad) * 0.72;
     const sheetMid: [number, number, number] = [
       (liveSpinClew[0] + phys.spinnaker.sheetLeadLocal[0]) * 0.5,

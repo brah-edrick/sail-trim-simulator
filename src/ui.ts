@@ -48,6 +48,10 @@ export function initUI(
   const valBsp = document.getElementById('val-bsp')!;
   const valHeel = document.getElementById('val-heel')!;
   const valEff = document.getElementById('val-eff')!;
+  const windVarBadges = document.getElementById('wind-var-badges')!;
+  const badgeWindShift = document.getElementById('badge-wind-shift')!;
+  const badgeWindGust = document.getElementById('badge-wind-gust')!;
+  const valShear = document.getElementById('val-shear')!;
   const diagnosticsList = document.getElementById('diagnostics-list')!;
   const vsparsSailName = document.getElementById('vspars-sail-name')!;
   const vsparsSvg = document.getElementById('vspars-svg')!;
@@ -67,6 +71,7 @@ export function initUI(
   const foresailBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('#foresail-grid .plan-btn'));
 
   const posButtonsEl = document.getElementById('pos-buttons')!;
+  const btnWindVar = document.getElementById('btn-wind-var') as HTMLButtonElement;
   const btnAutoTrim = document.getElementById('btn-auto-trim') as HTMLButtonElement;
   const btnTack = document.getElementById('btn-tack') as HTMLButtonElement;
   const btnGybe = document.getElementById('btn-gybe') as HTMLButtonElement;
@@ -203,17 +208,29 @@ export function initUI(
     updateWindSliderLabels();
   }
 
-  function updateWindSliderLabels() {
+  function updateWindSliderLabels(liveTwaDeg?: number, liveTwsKnots?: number) {
     const twa = sliderInputs.get('__twa');
     if (twa) {
-      twa.input.value = String(Math.round(state.signedTwaDeg));
+      if (document.activeElement !== twa.input) {
+        twa.input.value = String(Math.round(state.signedTwaDeg));
+      }
       const side = state.signedTwaDeg >= 0 ? 'Stbd' : 'Port';
-      twa.valEl.textContent = `${Math.abs(Math.round(state.signedTwaDeg))}° ${side}`;
+      if (state.windVariability && liveTwaDeg !== undefined) {
+        twa.valEl.textContent = `${Math.abs(Math.round(state.signedTwaDeg))}° → ${Math.abs(Math.round(liveTwaDeg))}° ${side}`;
+      } else {
+        twa.valEl.textContent = `${Math.abs(Math.round(state.signedTwaDeg))}° ${side}`;
+      }
     }
     const tws = sliderInputs.get('__tws');
     if (tws) {
-      tws.input.value = String(Math.round(state.twsKnots));
-      tws.valEl.textContent = `${Math.round(state.twsKnots)} kt`;
+      if (document.activeElement !== tws.input) {
+        tws.input.value = String(Math.round(state.twsKnots));
+      }
+      if (state.windVariability && liveTwsKnots !== undefined) {
+        tws.valEl.textContent = `${Math.round(state.twsKnots)} → ${liveTwsKnots.toFixed(1)} kt`;
+      } else {
+        tws.valEl.textContent = `${Math.round(state.twsKnots)} kt`;
+      }
     }
   }
 
@@ -345,6 +362,14 @@ export function initUI(
     if (state.foresail === 'none') return;
     state.staysailUp = !state.staysailUp;
     rebuildControls();
+    actions.onStateChanged();
+  });
+
+  btnWindVar.classList.toggle('active', state.windVariability);
+  btnWindVar.addEventListener('click', () => {
+    state.windVariability = !state.windVariability;
+    btnWindVar.classList.toggle('active', state.windVariability);
+    updateWindSliderLabels();
     actions.onStateChanged();
   });
 
@@ -892,6 +917,7 @@ export function initUI(
   }
 
   function syncSlidersFromState() {
+    btnWindVar.classList.toggle('active', state.windVariability);
     updateWindSliderLabels();
     const mapVals: Partial<Record<ControlLineId, number>> = {
       mainSheet: state.main.mainSheet,
@@ -1006,6 +1032,39 @@ export function initUI(
     const effPct = Math.round(((phys.totalEfficiency + live.aeroEfficiency) * 0.5) * 100);
     valEff.textContent = `${effPct}%`;
     valEff.className = `metric-value ${effPct >= 80 ? 'good' : effPct >= 58 ? 'warn' : 'alert'}`;
+
+    // Live Wind Variability (Headers / Lifts & Puffs / Lulls) + Water-Surface Vertical Wind Shear
+    windVarBadges.classList.toggle('hidden', !state.windVariability);
+    if (state.windVariability) {
+      const sh = phys.windShiftDeg;
+      if (sh >= 1.2) {
+        badgeWindShift.textContent = `LIFT +${Math.round(sh)}°`;
+        badgeWindShift.className = 'wind-cond-pill lift';
+      } else if (sh <= -1.2) {
+        badgeWindShift.textContent = `HEADER ${Math.round(sh)}°`;
+        badgeWindShift.className = 'wind-cond-pill header';
+      } else {
+        badgeWindShift.textContent = `STEADY ${sh >= 0 ? '+' : ''}${Math.round(sh)}°`;
+        badgeWindShift.className = 'wind-cond-pill steady';
+      }
+
+      const gd = phys.windGustDeltaKnots;
+      if (gd >= 0.8) {
+        badgeWindGust.textContent = `PUFF +${gd.toFixed(1)} kt (${phys.effectiveTwsKnots.toFixed(1)})`;
+        badgeWindGust.className = 'wind-cond-pill puff';
+      } else if (gd <= -0.8) {
+        badgeWindGust.textContent = `LULL ${gd.toFixed(1)} kt (${phys.effectiveTwsKnots.toFixed(1)})`;
+        badgeWindGust.className = 'wind-cond-pill lull';
+      } else {
+        badgeWindGust.textContent = `TWS ${phys.effectiveTwsKnots.toFixed(1)} kt`;
+        badgeWindGust.className = 'wind-cond-pill steady';
+      }
+
+      if (lastScanFrame % 4 === 0) {
+        updateWindSliderLabels(phys.effectiveSignedTwaDeg, phys.effectiveTwsKnots);
+      }
+    }
+    valShear.textContent = `Deck ${phys.shearDeckTwsKnots.toFixed(1)} → Head ${phys.shearHeadTwsKnots.toFixed(1)} kt • +${phys.shearTwistDeg.toFixed(0)}°`;
 
     pressureLegend.classList.toggle('hidden', !state.toggles.pressure);
 

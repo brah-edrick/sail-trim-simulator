@@ -338,8 +338,9 @@ export interface AppState {
   asymCut: AsymCutId;
   symCut: SymCutId;
   wingOnWing: boolean;
-  twsKnots: number;          // True wind speed (5..30 kt)
-  signedTwaDeg: number;      // -178..+178 (+ = Starboard tack, - = Port tack)
+  twsKnots: number;          // Base/mean true wind speed (5..30 kt)
+  signedTwaDeg: number;      // Base/mean -178..+178 (+ = Starboard tack, - = Port tack)
+  windVariability: boolean;  // Toggle realistic oscillating headers/lifts & gusts/lulls
   boatHeadingRad: number;    // World heading of bow
   worldWindFromRad: number;  // World angle wind blows FROM
   main: MainControls;
@@ -488,6 +489,14 @@ export interface StaysailAeroState {
 export interface PhysicsOutput {
   tackSign: 1 | -1;          // +1 = Starboard tack (wind from +X), -1 = Port tack (wind from -X)
   leewardSign: 1 | -1;       // -tackSign
+  effectiveTwsKnots: number; // Live 10m TWS (includes gusts/lulls when windVariability is ON)
+  effectiveSignedTwaDeg: number; // Live signed TWA (includes headers/lifts when windVariability is ON)
+  windShiftDeg: number;      // Live shift relative to base TWA on current tack (+ = LIFT, - = HEADER)
+  windGustDeltaKnots: number;// Live wind speed delta from base TWS (+ = PUFF/GUST, - = LULL)
+  shearDeckTwsKnots: number; // True wind speed near water/deck (y=1.5m) from water-surface MABL shear
+  shearHeadTwsKnots: number; // True wind speed at masthead (y=14.8m)
+  shearTwistDeg: number;     // Apparent wind angle twist (deg) from deck (1.5m) to masthead (14.8m)
+  waterRoughnessZ0M: number; // Charnock sea-surface aerodynamic roughness length z0 (m)
   absTwaDeg: number;
   signedAwaDeg: number;
   absAwaDeg: number;

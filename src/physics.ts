@@ -1,4 +1,11 @@
 import {
+  KNOTS_TO_MS,
+  MS_TO_KNOTS,
+  computeWaterBoundaryParams,
+  evaluateVerticalWindShear,
+  evaluateWindVariability,
+} from './engine/windModel';
+import {
   ASYM_CUTS,
   AppState,
   ForesailType,
@@ -582,6 +589,7 @@ export function createInitialState(): AppState {
     wingOnWing: false,
     twsKnots: initialTws,
     signedTwaDeg: initialTwa,
+    windVariability: false,
     boatHeadingRad: 0,
     worldWindFromRad: degToRad(initialTwa),
     main: ideal.main,
@@ -624,16 +632,24 @@ export function createInitialState(): AppState {
  */
 export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   const caps = getSailCapabilities(state);
-  const signedTwaRad = degToRad(state.signedTwaDeg);
-  const absTwaDeg = Math.abs(state.signedTwaDeg);
-  const tackSign: 1 | -1 = state.signedTwaDeg >= 0 ? 1 : -1;
+  const varWind = evaluateWindVariability(
+    state.twsKnots,
+    state.signedTwaDeg,
+    state.windVariability,
+    timeSec,
+    state.maneuver.active
+  );
+  const effectiveSignedTwaDeg = varWind.effectiveSignedTwaDeg;
+  const signedTwaRad = degToRad(effectiveSignedTwaDeg);
+  const absTwaDeg = Math.abs(effectiveSignedTwaDeg);
+  const tackSign: 1 | -1 = effectiveSignedTwaDeg >= 0 ? 1 : -1;
   const leewardSign: 1 | -1 = tackSign === 1 ? -1 : 1;
 
   const wingOnWingActive =
     state.wingOnWing && caps.hasMain && caps.hasGenoa && absTwaDeg >= 140;
 
-  // 1. Preliminary polar & Apparent Wind
-  const tws = state.twsKnots;
+  // 1. Preliminary polar & Apparent Wind (driven by live effective TWS/TWA including gusts & shifts!)
+  const tws = varWind.effectiveTwsKnots;
   const polarBase = computePolarBase(caps, state.rigType, state.bowsprit, wingOnWingActive, absTwaDeg, tws);
   const inIronsFactor = smoothstep(14, 34, absTwaDeg);
   const prelimSpeed = polarBase * inIronsFactor * 0.92;
@@ -1007,11 +1023,32 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     rudderAngleRad = turnDir * degToRad(26) * bell;
   }
 
-  const diagnostics = buildDiagnostics(state, rig, main, genoa, spinnaker, staysail, absTwaDeg, awFinal.absAwaDeg);
+  const diagnostics = buildDiagnostics(state, rig, main, genoa, spinnaker, staysail, absTwaDeg, awFinal.absAwaDeg, tws);
+
+  // Compute Marine Atmospheric Boundary Layer (MABL) vertical shear telemetry (deck 1.5m vs masthead 14.8m)
+  const twsMs10m = tws * KNOTS_TO_MS;
+  const boatSpdMs = boatSpeedKnots * KNOTS_TO_MS;
+  const waterParams = computeWaterBoundaryParams(twsMs10m);
+  const shearDeck = evaluateVerticalWindShear(1.5, twsMs10m, signedTwaRad, boatSpdMs, waterParams, 0, 0, 0);
+  const shearHead = evaluateVerticalWindShear(14.8, twsMs10m, signedTwaRad, boatSpdMs, waterParams, 0, 0, 0);
+  const shearDeckTwsKnots = shearDeck.twsMs * MS_TO_KNOTS;
+  const shearHeadTwsKnots = shearHead.twsMs * MS_TO_KNOTS;
+  const shearTwistDeg = Math.max(
+    0,
+    Math.abs(radToDeg(shearHead.signedAwaRad)) - Math.abs(radToDeg(shearDeck.signedAwaRad))
+  );
 
   return {
     tackSign,
     leewardSign,
+    effectiveTwsKnots: tws,
+    effectiveSignedTwaDeg,
+    windShiftDeg: varWind.windShiftDeg,
+    windGustDeltaKnots: varWind.windGustDeltaKnots,
+    shearDeckTwsKnots,
+    shearHeadTwsKnots,
+    shearTwistDeg,
+    waterRoughnessZ0M: waterParams.z0,
     absTwaDeg,
     signedAwaDeg: radToDeg(awFinal.signedAwaRad),
     absAwaDeg: awFinal.absAwaDeg,
@@ -1911,7 +1948,8 @@ function buildDiagnostics(
   spinnaker: SpinnakerAeroState,
   staysail: StaysailAeroState,
   absTwaDeg: number,
-  absAwaDeg: number
+  absAwaDeg: number,
+  effectiveTwsKnots: number
 ): SailDiagnostic[] {
   const list: SailDiagnostic[] = [];
 
@@ -2046,7 +2084,7 @@ function buildDiagnostics(
     if (absTwaDeg > 148) {
       status = 'warning';
       summary = 'Deep run — drop GS so it doesn’t choke downwind flow';
-    } else if (state.twsKnots < 7.5 && absAwaDeg > 45) {
+    } else if (effectiveTwsKnots < 7.5 && absAwaDeg > 45) {
       status = 'warning';
       summary = 'Light air (<7.5 kt) — drop GS to avoid choking slot';
     } else if (staysail.luffingAmount > 0.35) {

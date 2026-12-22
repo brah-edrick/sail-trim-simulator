@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { AppState, PhysicsOutput } from '../types';
 import { LiveSailTelemetry } from '../engine/sailEngine';
+import {
+  KNOTS_TO_MS,
+  MS_TO_KNOTS,
+  computeWaterBoundaryParams,
+  evaluateVerticalWindShear,
+} from '../engine/windModel';
 import { SailsSceneHandle } from './sails';
 
 export interface TelltalesHandle {
@@ -186,6 +192,7 @@ export function createTelltalesAndFlow(): TelltalesHandle {
     opacity: 0.62,
   });
 
+  const streamLayerHeights = [2.2, 6.8, 12.6]; // Near-water deck, mid-sail, and upper masthead (shows vertical shear!)
   for (let i = 0; i < streamlineCount; i++) {
     const layer = Math.floor(i / 5); // 3 heights
     const lane = (i % 5) - 2; // -2..+2 lateral offset
@@ -195,7 +202,7 @@ export function createTelltalesAndFlow(): TelltalesHandle {
     flowGroup.add(line);
     streamlines.push({
       line,
-      heightY: 3.4 + layer * 3.4,
+      heightY: streamLayerHeights[layer] ?? 3.4 + layer * 3.4,
       lateralOff: lane * 1.45,
       phase: i * 1.17,
     });
@@ -358,19 +365,38 @@ export function createTelltalesAndFlow(): TelltalesHandle {
       updateRibbon(rLeech, leechSample.position, leechSample.tangentChord, leechNorm, live.gsLeechTelltales[i] ?? 1, timeSec, i * 2.7);
     }
 
-    // --- Update 3D Airflow Streamlines ---
+    // --- Update 3D Airflow Streamlines (height-dependent MABL wind shear + apparent wind twist!) ---
     if (flowGroup.visible) {
       const awaRad = (phys.signedAwaDeg * Math.PI) / 180;
-      // Apparent wind blows TOWARD (-sin(awa), 0, +cos(awa))
       const flowX = -Math.sin(awaRad);
       const flowZ = Math.cos(awaRad);
-      const perpX = flowZ;
-      const perpZ = -flowX;
+
+      const twsMs10 = phys.effectiveTwsKnots * KNOTS_TO_MS;
+      const signedTwaRad = (phys.effectiveSignedTwaDeg * Math.PI) / 180;
+      const boatSpdMs = phys.boatSpeedKnots * KNOTS_TO_MS;
+      const waterParams = computeWaterBoundaryParams(twsMs10);
 
       for (const s of streamlines) {
         const pos = s.line.geometry.getAttribute('position') as THREE.BufferAttribute;
         const arr = pos.array as Float32Array;
-        const speedOffset = ((timeSec * Math.max(3, phys.awsKnots * 0.45) + s.phase * 2.2) % 6.0) - 3.0;
+        // Sample exact vertical wind shear at this streamline's height above water!
+        // Lower near-water streamlines move slower & point tighter forward; upper masthead streamlines move faster & twist aft!
+        const sh = evaluateVerticalWindShear(
+          s.heightY,
+          twsMs10,
+          signedTwaRad,
+          boatSpdMs,
+          waterParams,
+          timeSec,
+          0,
+          0
+        );
+        const layerFlowX = -Math.sin(sh.signedAwaRad);
+        const layerFlowZ = Math.cos(sh.signedAwaRad);
+        const layerPerpX = layerFlowZ;
+        const layerPerpZ = -layerFlowX;
+        const layerAwsKt = sh.awsMs * MS_TO_KNOTS;
+        const speedOffset = ((timeSec * Math.max(2.4, layerAwsKt * 0.45) + s.phase * 2.2) % 6.0) - 3.0;
 
         for (let k = 0; k < streamPtsPerLine; k++) {
           const t = (k / (streamPtsPerLine - 1)) * 15 - 7.5 + speedOffset * 0.3;
@@ -379,9 +405,9 @@ export function createTelltalesAndFlow(): TelltalesHandle {
           const bend = lee * 1.15 * proximity;
           const wave = Math.sin(t * 0.9 - timeSec * 5 + s.phase) * 0.08 * (1 + phys.main.stallAmount * 2.2);
 
-          arr[k * 3] = flowX * t + perpX * s.lateralOff + bend + perpX * wave;
+          arr[k * 3] = layerFlowX * t + layerPerpX * s.lateralOff + bend + layerPerpX * wave;
           arr[k * 3 + 1] = s.heightY + Math.sin(t * 0.4 + s.phase) * 0.12;
-          arr[k * 3 + 2] = flowZ * t + perpZ * s.lateralOff + perpZ * wave;
+          arr[k * 3 + 2] = layerFlowZ * t + layerPerpZ * s.lateralOff + layerPerpZ * wave;
         }
         pos.needsUpdate = true;
       }

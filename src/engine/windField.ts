@@ -1,22 +1,38 @@
 import { BOAT_DIMS, clamp, degToRad, getFullMainChord, lerp } from '../physics';
 import { RigType } from '../types';
+import {
+  KNOTS_TO_MS,
+  WaterBoundaryParams,
+  computeWaterBoundaryParams,
+  evaluateVerticalWindShear,
+} from './windModel';
+
+export { computeWaterBoundaryParams, evaluateVerticalWindShear };
+export type { WaterBoundaryParams };
 
 /**
  * 3D local wind field in boat-local coordinates (m/s).
  * Includes:
- * - Atmospheric boundary-layer wind shear (stronger & slightly lifted aloft -> natural twist!)
+ * - Marine Atmospheric Boundary Layer (MABL) logarithmic vertical wind shear with Charnock
+ *   sea-surface roughness z0, wave-height displacement & near-water wave-trough coupling,
+ *   plus marine Ekman veer -> realistic deck-to-masthead speed & AWA twist!
  * - Boat forward speed induction -> height-dependent Apparent Wind vector
  * - Mainsail 3D downwind wake shadow (blanketing downstream genoa / spinnaker!)
  * - Genoa slot acceleration & downwash deflection onto the mainsail luff (real backwinding when choked!)
  */
 export interface WindFieldContext {
-  twsMs: number;              // True wind speed in m/s (1 kt = 0.514444 m/s)
+  twsMs: number;              // 10m reference True Wind Speed in m/s (1 kt = 0.514444 m/s)
   signedTwaRad: number;       // Signed true wind angle (+ = Stbd tack, - = Port tack)
   absTwaDeg: number;
   tackSign: 1 | -1;
   leewardSign: 1 | -1;
   boatSpeedMs: number;
   timeSec: number;
+  // Water-surface boundary layer parameters (Charnock sea roughness & wave coupling)
+  waterZ0: number;            // Sea-surface roughness length z0 (m)
+  waterWaveAmpM: number;      // Live ocean wave amplitude (m)
+  waterWaveDispM: number;     // Zero-plane displacement from sea-state chop/waves (m)
+  windVariability: boolean;   // Enables richer micro-turbulence near water when variable wind is ON
   // Mainsail wake & slot geometry (for blanketing downstream sails & reaching slot interaction)
   rigType: RigType;
   mainActive: boolean;
@@ -57,13 +73,12 @@ export interface LocalWindSample {
   backwindFactor: number; // 0 = clean, 1 = choked slot backwinding main luff
 }
 
-const KNOTS_TO_MS = 0.514444;
-
 export function buildWindFieldContext(params: {
   twsKnots: number;
   signedTwaDeg: number;
   boatSpeedKnots: number;
   timeSec: number;
+  windVariability?: boolean;
   rigType?: RigType;
   mainActive: boolean;
   mainReefCutV?: number;
@@ -88,14 +103,20 @@ export function buildWindFieldContext(params: {
   gsLead?: number;
 }): WindFieldContext {
   const tackSign: 1 | -1 = params.signedTwaDeg >= 0 ? 1 : -1;
+  const twsMs = params.twsKnots * KNOTS_TO_MS;
+  const water = computeWaterBoundaryParams(twsMs);
   return {
-    twsMs: params.twsKnots * KNOTS_TO_MS,
+    twsMs,
     signedTwaRad: degToRad(params.signedTwaDeg),
     absTwaDeg: Math.abs(params.signedTwaDeg),
     tackSign,
     leewardSign: tackSign === 1 ? -1 : 1,
     boatSpeedMs: Math.max(0.1, params.boatSpeedKnots * KNOTS_TO_MS),
     timeSec: params.timeSec,
+    waterZ0: water.z0,
+    waterWaveAmpM: water.waveAmpM,
+    waterWaveDispM: water.waveDispM,
+    windVariability: params.windVariability ?? false,
     rigType: params.rigType ?? 'fractional',
     mainActive: params.mainActive,
     mainReefCutV: params.mainReefCutV ?? 0,
@@ -136,20 +157,34 @@ export function sampleLocalWind(
   z: number,
   out: LocalWindSample
 ): void {
-  // 1. Atmospheric Boundary Layer Wind Shear:
-  // Wind is ~82% at deck level (y=1.5m) and ~108% near masthead (y=14.5m).
-  // Combined with constant boat speed V_b, this naturally rotates AWA aft aloft (real wind twist!).
-  const hNorm = clamp(Math.max(0.8, y) / 10.0, 0.15, 1.6);
-  const shearMult = Math.pow(hNorm, 0.13);
-  // Subtle natural gust shimmer so sails feel alive without causing rhythmic pumping
-  const gust = 1.0 + 0.018 * Math.sin(ctx.timeSec * 0.85 + y * 0.18 + z * 0.12);
-  const vTw = ctx.twsMs * shearMult * gust;
+  // 1. Marine Atmospheric Boundary Layer (MABL) Vertical Wind Shear over Water:
+  // Logarithmic profile with Charnock sea-surface roughness z0, wave-chop displacement & near-water
+  // wave trough modulation, plus marine Ekman veer. Combined with constant boat speed V_b, this
+  // naturally twists apparent wind aft aloft (real wind twist requiring sail twist!).
+  const shear = evaluateVerticalWindShear(
+    y,
+    ctx.twsMs,
+    ctx.signedTwaRad,
+    ctx.boatSpeedMs,
+    {
+      z0: ctx.waterZ0,
+      waveAmpM: ctx.waterWaveAmpM,
+      waveDispM: ctx.waterWaveDispM,
+    },
+    ctx.timeSec,
+    x,
+    z
+  );
+  // Subtle natural spatial breeze shimmer (slightly richer when variable wind is enabled)
+  const shimmerAmp = ctx.windVariability ? 0.032 : 0.016;
+  const gust = 1.0 + shimmerAmp * Math.sin(ctx.timeSec * 0.92 + y * 0.18 + z * 0.12);
+  const vTw = shear.twsMs * gust;
 
   // Base true wind velocity vector (air moving TOWARD (-sin(twa), 0, +cos(twa)))
   // Plus induced boat headwind (+V_b along +Z aft)
-  let vx = -vTw * Math.sin(ctx.signedTwaRad);
+  let vx = -vTw * Math.sin(shear.signedTwaRad);
   let vy = 0;
-  let vz = vTw * Math.cos(ctx.signedTwaRad) + ctx.boatSpeedMs;
+  let vz = vTw * Math.cos(shear.signedTwaRad) + ctx.boatSpeedMs;
 
   let shadowFactor = 0;
   let backwindFactor = 0;

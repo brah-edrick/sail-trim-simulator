@@ -52,6 +52,18 @@
           </div>
         </div>
 
+        <!-- Live Wind Variability (Headers/Lifts & Puffs/Lulls) + Water-Surface Vertical Wind Shear -->
+        <div id="wind-conditions-strip" class="wind-conditions-strip">
+          <div id="wind-var-badges" class="wind-var-badges hidden">
+            <span id="badge-wind-shift" class="wind-cond-pill steady">STEADY 0°</span>
+            <span id="badge-wind-gust" class="wind-cond-pill steady">TWS 14.0 kt</span>
+          </div>
+          <div class="wind-shear-row" title="Marine boundary-layer vertical wind shear over water (Charnock sea-surface roughness &amp; wave drag)">
+            <span class="shear-lbl">WATER SHEAR</span>
+            <span id="val-shear" class="shear-val">Deck 10.4 → Head 14.7 kt • +8°</span>
+          </div>
+        </div>
+
         <div id="diagnostics-list" class="diagnostics-list"></div>
 
         <!-- Live VSPARS-style real-time cloth cross-section scan -->
@@ -151,9 +163,18 @@
         <div class="panel-section">
           <div class="section-header-row">
             <span class="section-label">WIND &amp; POINT OF SAIL</span>
-            <button id="btn-auto-trim" class="mini-action-btn" title="Set all lines to ideal baseline for this point of sail">
-              Auto-Trim Ideal
-            </button>
+            <div class="wind-header-actions">
+              <button
+                id="btn-wind-var"
+                class="toggle-pill wind-var-pill"
+                title="Toggle realistic wind shifts (headers &amp; lifts) and gusts/lulls"
+              >
+                Gusts &amp; Shifts
+              </button>
+              <button id="btn-auto-trim" class="mini-action-btn" title="Set all lines to ideal baseline for this point of sail">
+                Auto-Trim Ideal
+              </button>
+            </div>
           </div>
 
           <div id="pos-buttons" class="pos-buttons"></div>

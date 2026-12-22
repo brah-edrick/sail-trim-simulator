@@ -312,15 +312,17 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
     waveOffsetX -= Math.sin(heading) * spd * dt;
     waveOffsetZ -= Math.cos(heading) * spd * dt;
 
-    const waveAmp = 0.06 + (state.twsKnots / 30) * 0.14;
-    const twaRad = (state.signedTwaDeg * Math.PI) / 180;
+    const liveTws = phys.effectiveTwsKnots;
+    const liveSignedTwa = phys.effectiveSignedTwaDeg;
+    const waveAmp = 0.06 + (liveTws / 30) * 0.14;
+    const twaRad = (liveSignedTwa * Math.PI) / 180;
     const worldTrueFrom = twaRad - heading;
     const windFromX = Math.sin(worldTrueFrom);
     const windFromZ = -Math.cos(worldTrueFrom);
 
-    // Advance TWA water wind-streak drift smoothly at a rate proportional to TWS
-    const twsNorm = Math.max(0, Math.min(1, (state.twsKnots - 4) / 26));
-    windDrift += (1.1 + state.twsKnots * 0.28) * dt;
+    // Advance TWA water wind-streak drift smoothly at a rate proportional to live TWS (puffs lengthen & speed streaks!)
+    const twsNorm = Math.max(0, Math.min(1, (liveTws - 4) / 26));
+    windDrift += (1.1 + liveTws * 0.28) * dt;
     windLinesUniforms.uDir.value.set(-windFromX, -windFromZ);
     windLinesUniforms.uWindFrom.value.set(windFromX, windFromZ);
     windLinesUniforms.uWaveOffset.value.set(waveOffsetX, waveOffsetZ);

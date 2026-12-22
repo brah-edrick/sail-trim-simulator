@@ -155,6 +155,86 @@ body,
   color: var(--alert);
 }
 
+.wind-conditions-strip {
+  background: var(--bg-card);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 8px;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.wind-var-badges {
+  display: flex;
+  gap: 5px;
+}
+
+.wind-var-badges.hidden {
+  display: none;
+}
+
+.wind-cond-pill {
+  flex: 1;
+  text-align: center;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2.5px 5px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(30, 41, 59, 0.72);
+  color: var(--text-secondary);
+}
+
+.wind-cond-pill.lift {
+  background: rgba(16, 185, 129, 0.2);
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #6ee7b7;
+}
+
+.wind-cond-pill.header {
+  background: rgba(244, 63, 94, 0.2);
+  border-color: rgba(251, 113, 133, 0.55);
+  color: #fda4af;
+}
+
+.wind-cond-pill.puff {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.wind-cond-pill.lull {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.48);
+  color: #bae6fd;
+}
+
+.wind-shear-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.shear-lbl {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.shear-val {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+
 .diagnostics-list {
   display: flex;
   flex-direction: column;
@@ -540,6 +620,24 @@ body,
   background: rgba(56, 189, 248, 0.26);
   border-color: rgba(56, 189, 248, 0.65);
   color: #e0f2fe;
+}
+
+.wind-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wind-var-pill {
+  font-size: 10px;
+  padding: 3px 7px;
+  border-radius: 6px;
+}
+
+.wind-var-pill.active {
+  background: rgba(245, 158, 11, 0.24);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
 }
 
 .mini-action-btn {

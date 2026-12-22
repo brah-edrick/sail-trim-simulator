@@ -248,10 +248,11 @@ export class SailPhysicsEngine {
       BOAT_DIMS.gooseneckT + (0.985 - BOAT_DIMS.gooseneckT) * phys.main.hoistScale;
     const mainTopPt = getMastPoint(phys.rig, mainMaxT);
     const windCtx = buildWindFieldContext({
-      twsKnots: state.twsKnots,
-      signedTwaDeg: state.signedTwaDeg,
+      twsKnots: phys.effectiveTwsKnots,
+      signedTwaDeg: phys.effectiveSignedTwaDeg,
       boatSpeedKnots: phys.boatSpeedKnots,
       timeSec,
+      windVariability: state.windVariability,
       rigType: phys.rig.rigType,
       mainActive: phys.main.active,
       mainReefCutV: phys.main.reefCutV,

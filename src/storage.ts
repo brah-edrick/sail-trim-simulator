@@ -32,6 +32,7 @@ export interface PersistedSettings {
   wingOnWing: boolean;
   twsKnots: number;
   signedTwaDeg: number;
+  windVariability: boolean;
   main: AppState['main'];
   genoa: AppState['genoa'];
   spinnaker: AppState['spinnaker'];
@@ -67,6 +68,7 @@ const KNOWN_SETTINGS_KEYS = new Set([
   'wingOnWing',
   'twsKnots',
   'signedTwaDeg',
+  'windVariability',
   'main',
   'genoa',
   'spinnaker',
@@ -119,6 +121,7 @@ export function buildSettingsPayload(
     wingOnWing: state.wingOnWing,
     twsKnots: r(state.twsKnots),
     signedTwaDeg: r(state.signedTwaDeg),
+    windVariability: state.windVariability,
     main: rec(state.main),
     genoa: rec(state.genoa),
     spinnaker: rec(state.spinnaker),
@@ -168,6 +171,7 @@ function applySettingsObject(
   state.wingOnWing = boolOr(parsed.wingOnWing, state.wingOnWing) && state.mainUp && state.foresail === 'genoa';
   state.twsKnots = numOr(parsed.twsKnots, state.twsKnots, 5, 30);
   state.signedTwaDeg = numOr(parsed.signedTwaDeg, state.signedTwaDeg, -178, 178);
+  state.windVariability = boolOr(parsed.windVariability, state.windVariability);
   state.maneuver.active = false;
   if (resetHeading) {
     state.boatHeadingRad = 0;
@@ -310,6 +314,12 @@ export function buildDevExportSnapshot(
 
     snapshot.telemetry = {
       absTwaDeg: roundTo(phys.absTwaDeg, 1),
+      effectiveTwsKnots: roundTo(phys.effectiveTwsKnots, 2),
+      windShiftDeg: roundTo(phys.windShiftDeg, 1),
+      windGustDeltaKnots: roundTo(phys.windGustDeltaKnots, 2),
+      shearDeckTwsKnots: roundTo(phys.shearDeckTwsKnots, 2),
+      shearHeadTwsKnots: roundTo(phys.shearHeadTwsKnots, 2),
+      shearTwistDeg: roundTo(phys.shearTwistDeg, 1),
       absAwaDeg: roundTo(phys.absAwaDeg, 1),
       awsKnots: roundTo(phys.awsKnots, 2),
       boatSpeedKnots: roundTo(phys.boatSpeedKnots, 2),
