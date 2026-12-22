@@ -380,19 +380,27 @@ export function computeIdealTrim(
   // Spinnaker ideal
   const spinNorm = clamp((absTwaDeg - 92) / 84, 0, 1);
   const spinGuy =
-    foresail === 'sym' || foresail === 'asym_pole'
-      ? clamp(lerp(0.04, 0.90, Math.pow(spinNorm, 1.35)), 0.04, 0.92)
-      : 0.5;
-  const spinSheet = clamp(lerp(0.84, 0.34, spinNorm), 0.24, 0.88);
+    foresail === 'sym'
+      ? clamp(lerp(0.02, 0.90, Math.pow(spinNorm, 2.25)), 0.02, 0.92)
+      : foresail === 'asym_pole'
+        ? clamp(lerp(0.05, 0.90, Math.pow(spinNorm, 1.45)), 0.05, 0.92)
+        : 0.5;
+  const spinSheet =
+    foresail === 'sym'
+      ? clamp(lerp(0.92, 0.34, Math.pow(spinNorm, 0.85)), 0.24, 0.94)
+      : clamp(lerp(0.84, 0.34, spinNorm), 0.24, 0.88);
   const spinTackLine =
     foresail === 'asym'
       ? clamp(lerp(0.92, bowsprit ? 0.24 : 0.14, Math.pow(spinNorm, 0.85)), 0.12, 0.95)
       : clamp(lerp(0.85, 0.45, spinNorm), 0.35, 0.9);
   const spinHalyard = clamp(lerp(0.97, 0.86, spinNorm), 0.82, 0.98);
-  const spinTwingSheet = clamp(lerp(0.12, 0.58, spinNorm) + windFactor * 0.18, 0.08, 0.82);
+  const spinTwingSheet =
+    foresail === 'sym'
+      ? clamp(lerp(0.38, 0.58, spinNorm) + windFactor * 0.14, 0.25, 0.82)
+      : clamp(lerp(0.12, 0.58, spinNorm) + windFactor * 0.18, 0.08, 0.82);
   const spinTwingGuy = clamp(0.55 + spinNorm * 0.35, 0.45, 0.95);
-  const poleToppingLift = clamp(lerp(0.44, 0.58, spinNorm), 0.35, 0.72);
-  const poleCar = clamp(lerp(0.42, 0.58, spinNorm), 0.32, 0.72);
+  const poleToppingLift = clamp(lerp(0.36, 0.58, spinNorm), 0.30, 0.72);
+  const poleCar = clamp(lerp(0.34, 0.58, spinNorm), 0.28, 0.72);
 
   return {
     main: {
@@ -542,8 +550,8 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     state.spinnaker.poleCar
   );
 
-  // Pole swings from near forestay (14°) to squared abeam (92°, staying clear of windward shrouds!)
-  let poleYawMag = lerp(degToRad(14), degToRad(92), state.spinnaker.spinGuy);
+  // Pole swings from right by forestay (5° when reaching) to squared abeam (92°, staying clear of windward shrouds!)
+  let poleYawMag = lerp(degToRad(5), degToRad(92), state.spinnaker.spinGuy);
   const poleSideSign: number = tackSign; // windward side
   let poleDipPitch = 0;
 
@@ -1276,17 +1284,17 @@ function solveSpinnaker(
   let rawClewZ: number;
 
   if (isSym) {
-    // Symmetric kite: clew trims aft toward cockpit on tight reaches (matching pole-forward geometry!),
-    // and floats wide & forward on deep runs!
-    const clewYawDeg = lerp(112, 26, Math.pow(sheetEase, 0.85));
+    // Symmetric kite: clew trims well aft & low toward stern quarter on tight reaches (tensioning leech cleanly!),
+    // and floats wide & forward into a balanced symmetrical parachute dome on deep runs!
+    const clewYawDeg = lerp(144, 38, Math.pow(sheetEase, 0.82));
     const clewYawRad = degToRad(clewYawDeg);
-    const clewHorizR = clamp(sfMeters * 0.50 * (1 - sp.spinTwingSheet * 0.12), 2.7, 4.35);
+    const clewHorizR = clamp(sfMeters * 0.49 * (1 - sp.spinTwingSheet * 0.08), 2.9, 4.65);
     rawClewX = leewardSign * Math.sin(clewYawRad) * clewHorizR;
     rawClewZ = BOAT_DIMS.mastBaseZ - 0.50 - Math.cos(clewYawRad) * clewHorizR;
     rawClewY = clamp(
-      lerp(2.45, 4.10, sheetEase) - sp.spinTwingSheet * 1.05 - collapseAmount * 0.85,
-      1.75,
-      4.25
+      lerp(1.75, 3.65, sheetEase) - sp.spinTwingSheet * 0.65 - collapseAmount * 0.85,
+      1.45,
+      3.85
     );
   } else {
     // Asymmetric kite (A-sail): cut like a giant genoa!
@@ -1308,8 +1316,8 @@ function solveSpinnaker(
     rawClewX = leewardSign * 1.95;
   }
 
-  // Enforce physical cloth chord constraint: |clew - tack| <= 0.80 * SF (curved foot cloth never over-stretches!)
-  const maxFootChord = sfMeters * 0.80;
+  // Enforce physical cloth chord constraint: flatter reachers can pull a slightly longer chord than deep runners!
+  const maxFootChord = sfMeters * (isSym && absTwaDeg < 130 ? 0.86 : 0.80);
   let dxTC = rawClewX - tackLocal[0];
   let dyTC = rawClewY - tackLocal[1];
   let dzTC = rawClewZ - tackLocal[2];

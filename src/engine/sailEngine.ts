@@ -125,22 +125,22 @@ export class SailPhysicsEngine {
       leechEdgeCompliance: 0.000025,
     });
 
-    // 3. Spinnaker: Ultralight 0.65oz ripstop nylon (~0.028 kg/m² real fabric weight!)
-    // Very light, supple, flowing & naturally inflated into a proud 3D canopy even in 6 kt apparent wind!
+    // 3. Spinnaker: Ultralight 0.75oz ripstop nylon (~0.036 kg/m² fabric + air inertia)
+    // Inextensible in-plane (no rubber corner stretching!) yet ~75x softer out-of-plane than stiff battened main!
     this.spinSim = new SailClothSim({
       kind: 'spinnaker',
       segU: SPIN_SIM_U,
       segV: SPIN_SIM_V,
-      arealDensityKgM2: 0.026,
-      velDamp: 0.976,
-      aeroLoadScale: 1.75,
-      warpCompliance: 0.00014,
-      weftCompliance: 0.00014,
-      shearCompliance: 0.0018,
-      bendCompliance: 0.036,
+      arealDensityKgM2: 0.036,
+      velDamp: 0.968,
+      aeroLoadScale: 1.35,
+      warpCompliance: 0.000022,
+      weftCompliance: 0.000022,
+      shearCompliance: 0.0014,
+      bendCompliance: 0.042,
       enableLra: false,
-      lraCompliance: 0.00025,
-      leechEdgeCompliance: 0.00014,
+      lraCompliance: 0.00003,
+      leechEdgeCompliance: 0.000022,
     });
 
     this.telemetry = {
@@ -607,16 +607,22 @@ export class SailPhysicsEngine {
 
     // Real sailmaker 3D unstretched cut shape (encoding exact SF, SMG, SLU, SLE, draftPos, luffRound!)
     const evalDesignedCut = (u: number, v: number, useCurrentCorners: boolean): [number, number, number] => {
+      const symHalfChord = sp.sfMeters * 0.39;
+      const asymFootChord = sp.sfMeters * 0.76;
+      const tackZRef =
+        sp.type === 'asym_pole'
+          ? -5.1
+          : BOAT_DIMS.forestayDeckZ - (state.bowsprit ? BOAT_DIMS.bowspritLength : 0);
       const tack = useCurrentCorners
         ? sp.tackLocal
         : isSym
-          ? [wind * 3.1, 2.8, -3.5]
-          : [0, BOAT_DIMS.forestayDeckY + 0.3, BOAT_DIMS.forestayDeckZ - (state.bowsprit ? BOAT_DIMS.bowspritLength : 0)];
+          ? [wind * symHalfChord, 2.75, -4.3]
+          : [sp.type === 'asym_pole' ? wind * 1.2 : 0, sp.type === 'asym_pole' ? 2.8 : BOAT_DIMS.forestayDeckY + 0.3, tackZRef];
       const clew = useCurrentCorners
         ? sp.clewLocal
         : isSym
-          ? [lee * 3.1, 2.8, -3.5]
-          : [lee * 2.8, 2.3, -2.0];
+          ? [lee * symHalfChord, 2.75, -4.3]
+          : [lee * asymFootChord * 0.48, 2.2, tackZRef + asymFootChord * 0.88];
       const head = useCurrentCorners ? sp.headLocal : getMastPoint(rig, rig.spinHalyardMastT);
 
       const fDx = clew[0] - tack[0];
@@ -776,6 +782,7 @@ export class SailPhysicsEngine {
     // Snuffer Sock axis for radial compression above sockBottomV
     const sockActive = sp.snufferSock > 0.02;
     const sockBottomV = sp.sockBottomV;
+    this.spinSim.snuffBottomV = sockActive ? sockBottomV : 1.05;
     const tackRef = this.spinSim.totals.tackPos;
     const headRef = this.spinSim.totals.headPos;
 

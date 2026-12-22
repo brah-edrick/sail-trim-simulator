@@ -120,6 +120,8 @@ export class SailClothSim {
   footTapeScale = 1.0;
   /** Optional mid-sail horizontal flattening scale from mast bend (fractional backstay!) */
   midChordFlatten = 0.0;
+  /** Optional snuffer sock lower mouth v-coordinate (triangles above this are inside the sock -> zero wind pressure) */
+  snuffBottomV = 1.05;
 
   // Optional custom per-particle collision callback resolved inside every XPBD substep
   resolveCollision?: (pos: Float32Array, idx3: number, iu: number, iv: number, u: number, v: number) => void;
@@ -448,21 +450,36 @@ export class SailClothSim {
         tag: 3,
       });
     } else if (cfg.kind === 'spinnaker') {
-      // Soft cloth-dimension LRA on spinnaker: keeps head-to-luff/leech SLU/SLE from over-stretching
-      // while leaving the nylon 100% supple, light, and free-flowing!
+      // Tri-radial tension-only LRA on spinnaker: real ripstop nylon is inextensible in tension
+      // (zero rubber corner stretching!) while having zero compression/bending stiffness (supple, flowing, curls freely!).
       const iHead = this.nodeIndex(Math.floor(this.segU / 2), this.segV);
       const iTack = this.nodeIndex(0, 0);
       const iClew = this.nodeIndex(this.segU, 0);
-      for (let iv = 2; iv < this.segV - 1; iv += 2) {
+      const spinLraComp = 0.00003;
+      for (let iv = 1; iv < this.segV; iv++) {
         const iLuff = this.nodeIndex(0, iv);
         const iLeech = this.nodeIndex(this.segU, iv);
-        const rL = dist(iHead, iLuff) * 1.02;
-        const rT = dist(iHead, iLeech) * 1.02;
-        list.push({ i: iHead, j: iLuff, rest: rL, baseRest: rL, compliance: 0.0004, tensionOnly: true, tag: 0 });
-        list.push({ i: iHead, j: iLeech, rest: rT, baseRest: rT, compliance: 0.0004, tensionOnly: true, tag: 0 });
+        const rHL = dist(iHead, iLuff) * 1.015;
+        const rHT = dist(iHead, iLeech) * 1.015;
+        list.push({ i: iHead, j: iLuff, rest: rHL, baseRest: rHL, compliance: spinLraComp, tensionOnly: true, tag: 2 });
+        list.push({ i: iHead, j: iLeech, rest: rHT, baseRest: rHT, compliance: spinLraComp, tensionOnly: true, tag: 1 });
+        if (iv <= this.segV - 2) {
+          const rTL = dist(iTack, iLuff) * 1.02;
+          const rCT = dist(iClew, iLeech) * 1.02;
+          list.push({ i: iTack, j: iLuff, rest: rTL, baseRest: rTL, compliance: spinLraComp * 1.4, tensionOnly: true, tag: 2 });
+          list.push({ i: iClew, j: iLeech, rest: rCT, baseRest: rCT, compliance: spinLraComp * 1.4, tensionOnly: true, tag: 1 });
+        }
       }
-      const rFoot = dist(iTack, iClew) * 1.03;
-      list.push({ i: iTack, j: iClew, rest: rFoot, baseRest: rFoot, compliance: 0.0004, tensionOnly: true, tag: 0 });
+      // Radial load-path fibers down the center panel from head (keeps dome height true without rubber-stretching)
+      const iMidU = Math.floor(this.segU / 2);
+      for (let iv = 2; iv < this.segV - 1; iv += 2) {
+        const iMid = this.nodeIndex(iMidU, iv);
+        const rHM = dist(iHead, iMid) * 1.02;
+        list.push({ i: iHead, j: iMid, rest: rHM, baseRest: rHM, compliance: spinLraComp * 1.8, tensionOnly: true, tag: 0 });
+      }
+      // Foot chord limit (allows full designed girth & billowing while preventing foot over-stretch)
+      const rFoot = dist(iTack, iClew) * 1.04;
+      list.push({ i: iTack, j: iClew, rest: rFoot, baseRest: rFoot, compliance: spinLraComp * 1.5, tensionOnly: true, tag: 3 });
     }
 
     this.constraints = list;
@@ -813,6 +830,14 @@ export class SailClothSim {
       const vMid = (ivA + ivB + ivC) / (3 * this.segV);
       const ivRow = clamp(Math.round(vMid * this.segV), 0, this.segV);
 
+      // Cloth enclosed inside the snuffer sock sleeve receives zero wind pressure
+      if (this.kind === 'spinnaker' && vMid > this.snuffBottomV) {
+        this.normals[a3] += nx * area; this.normals[a3 + 1] += ny * area; this.normals[a3 + 2] += nz * area;
+        this.normals[b3] += nx * area; this.normals[b3 + 1] += ny * area; this.normals[b3 + 2] += nz * area;
+        this.normals[c3] += nx * area; this.normals[c3 + 1] += ny * area; this.normals[c3 + 2] += nz * area;
+        continue;
+      }
+
       sampleLocalWind(windCtx, this.kind, mx, my, mz, wSample);
 
       const rvx = wSample.vx - mvx;
@@ -853,14 +878,17 @@ export class SailClothSim {
       const luffThresholdDeg = this.kind === 'spinnaker' ? 6.5 : 3.5;
       const stallThresholdDeg = this.kind === 'spinnaker' ? 58 : 28;
 
-      // On a spinnaker, real luff curl initiates when EITHER chord AoA drops low (<15°) OR the curved
-      // leading edge rotates deeply past the apparent wind (entryAoADeg < -34° at u < 0.28)!
+      // On a spinnaker, real luff curl initiates when chord AoA drops close to the wind (< 14°) AND
+      // the curved leading edge rotates past the apparent wind (entryAoADeg < -36° at u < 0.30).
+      // Gating by chordAoADeg prevents full-shouldered Sym kites (with naturally curved 50° shoulders)
+      // from falsely curling when properly trimmed at healthy positive AoA!
       const isSpinLuffCurling =
         this.kind === 'spinnaker' &&
         uMid < 0.30 &&
         vMid > 0.15 &&
         vMid < 0.92 &&
-        entryAoADeg < -34 &&
+        chordAoADeg < 14 &&
+        entryAoADeg < -36 &&
         windCtx.absTwaDeg < 156;
 
       if (wSample.shadowFactor > 0.52) {
@@ -902,8 +930,9 @@ export class SailClothSim {
         flowState = 0;
       }
 
-      // Aerodynamic damping force opposes normal cloth velocity (stronger on stiff laminate, lighter on flowing nylon)
-      const dampGain = this.kind === 'spinnaker' ? 0.65 : 1.45;
+      // Aerodynamic added-mass damping opposes normal cloth velocity (ultralight nylon moves a large
+      // column of surrounding air per unit fabric mass -> smooth, graceful, fluid motion without twitching!)
+      const dampGain = this.kind === 'spinnaker' ? 1.25 : 1.45;
       const dampForce = -clothVn * area * AIR_DENSITY * Math.max(2.5, relSpd * dampGain);
       const normalForceMag = q * area * cpPressure * this.config.aeroLoadScale + dampForce;
 
