@@ -495,8 +495,8 @@ export function computeIdealTrim(
     foresail === 'sym'
       ? clamp(lerp(0.86, 0.34, Math.pow(spinAwaNorm, 0.88)), 0.28, 0.88)
       : foresail === 'asym_pole'
-        ? clamp(lerp(0.92, 0.34, Math.pow(spinAwaNorm, 0.82)), 0.28, 0.93)
-        : clamp(lerp(0.92, 0.34, Math.pow(spinAwaNorm, 0.86)), 0.28, 0.93);
+        ? clamp(lerp(0.88, 0.36, Math.pow(spinAwaNorm, 0.85)), 0.30, 0.89)
+        : clamp(lerp(0.86, 0.36, Math.pow(spinAwaNorm, 0.88)), 0.30, 0.88);
   const spinTackLine =
     foresail === 'asym'
       ? clamp(lerp(0.98, bowsprit ? 0.24 : 0.14, Math.pow(spinTwaNorm, 0.85)), 0.14, 0.98)
@@ -1579,18 +1579,19 @@ function solveSpinnaker(
   }
 
   // Optimal sheet depends on AWA & cut type (reacher cuts sheet slightly tighter than runner cuts)
-  const cutSheetBias = (1.0 - cut.smgRatio) * 0.22;
+  const cutSheetBias = (1.0 - cut.smgRatio) * 0.16;
   const idealSheet = clamp(
-    lerp(0.75, 0.34, clamp((absAwaDeg - 58) / 102, 0, 1)) + cutSheetBias,
-    0.22,
-    0.85
+    lerp(0.84, 0.36, clamp((absAwaDeg - 46) / 112, 0, 1)) + cutSheetBias,
+    0.26,
+    0.88
   );
 
   // Luff curl behavior differs between reaching (crisp/sensitive) and dead running (parachute mode on Sym)
-  const reachSensitivity = isSym ? clamp(1 - (absTwaDeg - 135) / 42, 0.22, 1.0) : 1.0;
+  const reachSensitivity = isSym ? clamp(1 - (absTwaDeg - 138) / 42, 0.28, 1.0) : 1.0;
   const hardMinTwa = isSym ? 88 : 74;
   const tooHighError = clamp((hardMinTwa - absTwaDeg) / 18, 0, 1);
-  const sheetEaseCurl = clamp((idealSheet - sp.spinSheet - 0.03) * 2.5 * reachSensitivity, 0, 1);
+  // Real spinnaker sheet sensitivity: easing ~12-22% past the sweet spot triggers rapid luff curl & collapse!
+  const sheetEaseCurl = clamp((idealSheet - sp.spinSheet - 0.04) * 3.8 * reachSensitivity, 0, 1);
   const overSquaredPoleCurl =
     isSym && absTwaDeg < 135 ? clamp((sp.spinGuy - idealGuy - 0.22) * 1.8, 0, 0.85) : 0;
   const tackReachCurl =
@@ -1630,27 +1631,27 @@ function solveSpinnaker(
 
   if (isSym) {
     // Symmetric kite: sheet=1 straps clew deep aft & low toward the stern quarter (160° yaw, 1.45m high!),
-    // while easing lets the clew float wide, forward & SKYWARD (5.35m) under upward kite lift right at 10 kt!
-    const clewYawDeg = lerp(160, 30, Math.pow(sheetEase, 0.82));
+    // while easing pays out true rope length (clew flies forward to 14° so over-easing collapses the luff cleanly!).
+    const clewYawDeg = lerp(160, 14, Math.pow(sheetEase, 0.90));
     const clewYawRad = degToRad(clewYawDeg);
     const clewHorizR = clamp(sfMeters * lerp(0.54, 0.48, sheetEase) * (1 - sp.spinTwingSheet * 0.08), 2.8, 4.85);
     rawClewX = leewardSign * Math.sin(clewYawRad) * clewHorizR;
     rawClewZ = BOAT_DIMS.mastBaseZ - 0.35 - Math.cos(clewYawRad) * clewHorizR;
     rawClewY = clamp(
-      lerp(1.50, 5.35, sheetEase) - sp.spinTwingSheet * 1.45 - collapseAmount * 1.15,
+      lerp(1.50, 5.35, sheetEase) - sp.spinTwingSheet * 1.45,
       1.30,
       5.45
     );
   } else {
-    // Asymmetric kite (A-sail): full trim authority from strapped tight along the rail (9° / 1.45m)
-    // all the way to eased wide & lifting high (60° / 5.25m)!
-    const footChord = sfMeters * lerp(0.77, 0.66, sheetEase) * (1 - collapseAmount * 0.14);
-    const footAngleDeg = clamp(lerp(60, 9.0, sp.spinSheet) - sp.spinTwingSheet * 6, 7.0, 64);
+    // Asymmetric kite (A-sail): nonlinear sheet curve gives fine resolution in the working zone (9°..46°)
+    // and full weathervaning rope payout up to 108° when eased so over-easing genuinely curls & collapses the kite!
+    const footChord = sfMeters * lerp(0.77, 0.70, sheetEase);
+    const footAngleDeg = clamp(lerp(9.0, 108.0, Math.pow(sheetEase, 1.20)) - sp.spinTwingSheet * 5, 7.0, 108);
     const footAngleRad = degToRad(footAngleDeg);
     rawClewX = leewardSign * Math.sin(footAngleRad) * footChord;
     rawClewZ = tackLocal[2] + Math.cos(footAngleRad) * footChord;
     rawClewY = clamp(
-      lerp(5.25, 1.45, sp.spinSheet) - sp.spinTwingSheet * 1.45 - collapseAmount * 1.15,
+      lerp(5.25, 1.45, sp.spinSheet) - sp.spinTwingSheet * 1.45,
       1.30,
       5.45
     );

@@ -21,6 +21,8 @@ export interface PinConstraint {
   z: number;
   /** Stiffness 1.0 = hard pin, <1 = soft anchor */
   weight?: number;
+  /** If true, constrains ONLY Y (used by spinnaker sheet twing downhaul so X/Z fly 100% free!) */
+  yOnly?: boolean;
 }
 
 export interface ClothAeroTotals {
@@ -684,12 +686,14 @@ export class SailClothSim {
         this.pos[i3 + 1] += this.vel[i3 + 1] * subDt;
         this.pos[i3 + 2] += this.vel[i3 + 2] * subDt;
 
-        // Soft pins (e.g. cunningham cringle / partial anchors)
+        // Soft pins (e.g. cunningham cringle / partial anchors / Y-only twing downhaul)
         if (pin && pin.weight !== undefined && pin.weight < 0.99) {
           const w = pin.weight;
-          this.pos[i3] += (pin.x - this.pos[i3]) * w;
+          if (!pin.yOnly) {
+            this.pos[i3] += (pin.x - this.pos[i3]) * w;
+            this.pos[i3 + 2] += (pin.z - this.pos[i3 + 2]) * w;
+          }
           this.pos[i3 + 1] += (pin.y - this.pos[i3 + 1]) * w;
-          this.pos[i3 + 2] += (pin.z - this.pos[i3 + 2]) * w;
         }
       }
 
@@ -1041,6 +1045,7 @@ export class SailClothSim {
     let spinStagV = 0.50;
     let spinCavityCp = 0;
     let spinLeechChoke = 0;
+    let spinLuffLeak = 0;
 
     if (this.kind === 'spinnaker') {
       spinRunBlend = clamp((windCtx.absTwaDeg - 102) / 56, 0, 1);
@@ -1068,9 +1073,14 @@ export class SailClothSim {
         bowlDepthSum += clamp(bulge / chLen, 0, 0.48);
 
         inflowSum += clamp(Math.sin((stripAoADeg[iv] * Math.PI) / 180), 0, 1);
-        if (stripAoADeg[iv] < 10 || (stripAoADeg[iv] < 14 && stripLuffEntryAoADeg[iv] < -36)) {
-          curlLeakSum += 1;
-        }
+        // Real spinnaker luff-leak sensitivity: once chord AoA drops below ~18-20° on a cambered nylon kite
+        // (or leading-edge entry turns past the wind), air spills out the curling luff & vents the cavity!
+        const aoaLeak = clamp((16.5 - stripAoADeg[iv]) / 8.0, 0, 1);
+        const entryLeak =
+          stripAoADeg[iv] < 22 && windCtx.absTwaDeg < 156
+            ? clamp((-24 - stripLuffEntryAoADeg[iv]) / 16, 0, 1) * clamp((22 - stripAoADeg[iv]) / 7.0, 0, 1)
+            : 0;
+        curlLeakSum += Math.max(aoaLeak, entryLeak);
         hookSum += stripLeechHook[iv];
 
         sampleLocalWind(windCtx, 'spinnaker', this.pos[iM], this.pos[iM + 1], this.pos[iM + 2], wSample);
@@ -1082,15 +1092,15 @@ export class SailClothSim {
         const avgBowl = bowlDepthSum / nRows;
         const avgInflow = inflowSum / nRows;
         const avgShadow = shadowEstSum / nRows;
-        const luffLeak = curlLeakSum / nRows;
+        spinLuffLeak = curlLeakSum / nRows;
         const avgHook = hookSum / nRows;
 
-        // Cavity pressurization rises with bowl capture & wind inflow, and vents/dumps rapidly when luff curls or shadowed!
+        // Cavity pressurization rises with bowl capture & wind inflow, and vents/dumps rapidly when luff curls!
         const captureFactor = clamp(avgBowl / 0.20, 0.25, 1.25);
-        const ventRetention = clamp(1 - luffLeak * 0.78 - avgShadow * 0.92, 0, 1);
+        const ventRetention = clamp(1 - spinLuffLeak * 1.45 - avgShadow * 0.92, 0, 1);
         spinCavityCp = clamp(0.42 * captureFactor * (0.35 + 0.65 * avgInflow) * ventRetention, 0, 0.48);
 
-        // Reaching leech-exit choke: triggers only when sheeted tighter than optimal for current AWA!
+        // Over-sheeting leech-exit choke: triggers cleanly whenever sheeted significantly tighter than optimal for AWA!
         const awaEstDeg = Math.abs(
           (Math.atan2(
             windCtx.twsMs * Math.sin(windCtx.signedTwaRad),
@@ -1099,11 +1109,10 @@ export class SailClothSim {
             180) /
             Math.PI
         );
-        const optimalSheet = clamp(lerp(0.86, 0.34, clamp((awaEstDeg - 44) / 116, 0, 1)), 0.30, 0.88);
-        const sheetChoke = clamp((windCtx.spinSheetTightness - (optimalSheet + 0.07)) * 4.5, 0, 1);
-        // On a curved spinnaker dome, natural exit slope is ~0.65; only extreme hooking (>0.45 above baseline) chokes!
+        const optimalSheet = clamp(lerp(0.84, 0.36, clamp((awaEstDeg - 46) / 112, 0, 1)), 0.30, 0.86);
+        const sheetChoke = clamp((windCtx.spinSheetTightness - (optimalSheet + 0.11)) * 3.8, 0, 1);
         const extremeHook = clamp((avgHook - 0.45) * 2.2, 0, 1);
-        spinLeechChoke = clamp((sheetChoke * 0.85 + extremeHook * 0.35) * (1 - spinRunBlend * 0.55), 0, 1);
+        spinLeechChoke = clamp((sheetChoke * 0.90 + extremeHook * 0.30) * (1 - spinRunBlend * 0.25), 0, 1);
       }
 
       this.totals.cavityStagU = spinStagU;
@@ -1196,7 +1205,7 @@ export class SailClothSim {
           ? 0.72 + 0.56 * Math.sin(Math.PI * clamp(uMid, 0.02, 0.98))
           : 0.28 + 1.28 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), suctionExp));
 
-      const luffThresholdDeg = this.kind === 'spinnaker' ? 8.2 : 3.5;
+      const luffThresholdDeg = this.kind === 'spinnaker' ? 12.5 : 3.5;
       const stallThresholdDeg = this.kind === 'spinnaker' ? 58 : 28;
 
       // Smooth continuous aerodynamic pressure across attached / stall / luff / wake regimes
@@ -1235,25 +1244,39 @@ export class SailClothSim {
         }
       }
 
-      // Smooth spinnaker leading-edge luff curl blend (gates at chordAoA < 11.5° so flat tight-reach A3
-      // stays cleanly attached while over-eased kites curl crisply!)
+      // Smooth spinnaker leading-edge luff curl blend:
+      // On a deeply cambered nylon kite, easing the sheet so chordAoA drops below ~20° causes the upper
+      // curved luff to turn past the wind -> curls inward first, then propagates cavity-dump collapse!
       let spinCurlBlend = 0;
       if (
         this.kind === 'spinnaker' &&
-        uMid < 0.30 &&
-        vMid > 0.15 &&
-        vMid < 0.92 &&
-        windCtx.absTwaDeg < 156
+        uMid < 0.36 &&
+        vMid > 0.14 &&
+        vMid < 0.94 &&
+        windCtx.absTwaDeg < 158
       ) {
-        const chordGate = clamp((15.0 - chordAoADeg) / 4.5, 0, 1);
-        const entryGate = clamp((-28 - entryAoADeg) / 14, 0, 1);
-        spinCurlBlend = chordGate * entryGate;
+        const chordGate = clamp((20.5 - chordAoADeg) / 6.5, 0, 1);
+        const entryGate = clamp((-22 - entryAoADeg) / 16, 0, 1);
+        // Upper luff (v = 0.55..0.85) curls FIRST just like a real spinnaker!
+        const heightBias = 0.82 + 0.32 * clamp((vMid - 0.25) / 0.55, 0, 1);
+        spinCurlBlend = clamp(chordGate * entryGate * heightBias, 0, 1);
         if (spinCurlBlend > 0.02) {
-          const edgeMask = Math.pow(clamp(1 - uMid / 0.32, 0, 1), 1.25);
+          const edgeMask = Math.pow(clamp(1 - uMid / 0.38, 0, 1), 1.15);
           const ripple = Math.sin(windCtx.timeSec * 6.5 + vMid * 6) * 0.07;
-          const curlCp = -0.82 * (0.28 + 0.95 * entryGate) * edgeMask + ripple * spinCurlBlend;
+          const curlCp = -0.88 * (0.28 + 0.95 * entryGate) * edgeMask + ripple * spinCurlBlend;
           baseCp = lerp(baseCp, curlCp, spinCurlBlend);
-          if (spinCurlBlend > 0.40) flowState = -1;
+          if (spinCurlBlend > 0.36) flowState = -1;
+        }
+      }
+
+      // Real aerodynamic cavity-dump collapse propagation:
+      // Once >= 30% of the spinnaker luff folds inward (spinLuffLeak), caught air vents out the front,
+      // collapsing positive inflation across the entire canopy so the kite physically deflates & drops!
+      if (this.kind === 'spinnaker' && spinLuffLeak > 0.25) {
+        const dumpFrac = clamp((spinLuffLeak - 0.25) / 0.45, 0, 1);
+        baseCp *= lerp(1.0, 0.10, dumpFrac);
+        if (dumpFrac > 0.62 && uMid < 0.55) {
+          flowState = -1;
         }
       }
 
@@ -1284,12 +1307,12 @@ export class SailClothSim {
         const domeEnv = Math.pow(edgeVentU * edgeVentV, 0.45);
         cpPressure += spinCavityCp * domeEnv * (0.45 + 0.55 * spinRunBlend) * smoothAttach;
 
-        // Choked aft exit recirculation when reaching over-sheeted: aft cavity slows & stalls!
-        if (spinLeechChoke > 0.22 && uMid > 0.58) {
-          const aftMask = clamp((uMid - 0.58) / 0.38, 0, 1) * spinLeechChoke;
-          const swirlRipple = Math.sin(windCtx.timeSec * 6.5 + vMid * 6.0 - uMid * 4.5) * 0.06 * aftMask;
-          cpPressure = cpPressure * (1 - aftMask * 0.25) + swirlRipple;
-          if (aftMask > 0.48) flowState = 0;
+        // Choked aft exit recirculation when over-sheeted: aft cavity slows, stalls & loses drive!
+        if (spinLeechChoke > 0.20 && uMid > 0.48) {
+          const aftMask = clamp((uMid - 0.48) / 0.45, 0, 1) * spinLeechChoke;
+          const swirlRipple = Math.sin(windCtx.timeSec * 6.0 + vMid * 5.5 - uMid * 4.0) * 0.05 * aftMask;
+          cpPressure = cpPressure * (1 - aftMask * 0.48) + swirlRipple;
+          if (aftMask > 0.38) flowState = 0;
         }
       }
 

@@ -998,22 +998,32 @@ export class SailPhysicsEngine {
 
     // When sheet or twing is pulled hard on a reach/run, direct downward sheet-lead vector pulls clew cleanly down
     // toward the rail/twing height (matching real block lead geometry without pinching eased floating kites!)
-    // When sheet is trimmed hard (>0.68), direct sheet-lead vector pulls clew cleanly down toward the rail;
-    // when sheet is eased, NEVER pin the clew so the kite floats free & curls naturally!
-    const sheetTightMask = clamp((state.spinnaker.spinSheet - 0.58) / 0.35, 0, 1);
-    const strapDownBlend = clamp(
-      Math.max(state.spinnaker.spinSheet - 0.68, 0) * 2.4 + state.spinnaker.spinTwingSheet * 0.32 * sheetTightMask,
-      0,
-      0.85
-    );
-    if (strapDownBlend > 0.04 && !rig.poleDetached) {
+    // When sheet is trimmed hard (>0.68), direct sheet-lead vector straps clew down & aft toward the rail;
+    // when sheet is eased, keep X/Z completely free so the kite floats forward & curls naturally,
+    // while Sheet Twing applies a pure vertical (-Y) downward pull when engaged!
+    const sheetStrap = clamp((state.spinnaker.spinSheet - 0.68) * 2.4, 0, 0.85);
+    if (sheetStrap > 0.04 && !rig.poleDetached) {
       pins.push({
         nodeIndex: clewIdx,
         x: sp.clewLocal[0],
         y: sp.clewLocal[1],
         z: sp.clewLocal[2],
-        weight: strapDownBlend * 0.72,
+        weight: sheetStrap * 0.72,
       });
+    } else if (state.spinnaker.spinTwingSheet > 0.15 && !rig.poleDetached) {
+      // Twing pulls the rising clew downward in Y ONLY without restricting forward X/Z sheet ease!
+      const c3 = clewIdx * 3;
+      const curClewY = this.spinSim.pos[c3 + 1];
+      if (curClewY > sp.clewLocal[1]) {
+        pins.push({
+          nodeIndex: clewIdx,
+          x: 0,
+          y: sp.clewLocal[1],
+          z: 0,
+          weight: state.spinnaker.spinTwingSheet * 0.28,
+          yOnly: true,
+        });
+      }
     }
 
     // Snuffer Sock axis for radial compression above sockBottomV
@@ -1323,13 +1333,13 @@ export class SailPhysicsEngine {
       const st = this.spinSim.totals;
       const openFrac = 1 - phys.spinnaker.snufferSock;
       // Live spinnaker power/fill drops cleanly to ZERO when collapsed (low cavityPressure),
-      // heavily curling/luffing, blanketed in the mainsail wake, or stalled/choked!
+      // heavily curling/luffing, blanketed in the mainsail wake, or severely choked/stalled by over-sheeting!
       liveSpinFill = clamp(
         clamp((st.cavityPressure - 0.12) / 0.55, 0, 1) *
-          clamp(1 - st.luffingFrac * 1.25, 0, 1) *
+          clamp(1 - st.luffingFrac * 1.35, 0, 1) *
           clamp(1 - st.shadowFrac * 1.35, 0, 1) *
-          clamp(1 - st.stallFrac * 1.10, 0, 1) *
-          clamp(1 - Math.max(0, st.cavityChoke - 0.45) * 1.35, 0.15, 1) *
+          clamp(1 - st.stallFrac * 1.15, 0, 1) *
+          clamp(1 - Math.max(0, st.cavityChoke - 0.28) * 1.45, 0.12, 1) *
           openFrac,
         0,
         1
