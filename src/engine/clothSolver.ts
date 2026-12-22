@@ -576,9 +576,9 @@ export class SailClothSim {
         const ay = this.force[i3 + 1] * im + gravity;
         const az = this.force[i3 + 2] * im;
 
-        // Clamp acceleration to guarantee unconditional stability in 30kt gusts or sudden snaps
+        // Clamp acceleration while keeping snappy, crisp filling response
         const aMag = Math.hypot(ax, ay, az);
-        const maxAccel = 185;
+        const maxAccel = this.kind === 'spinnaker' ? 360 : 320;
         const aScale = aMag > maxAccel ? maxAccel / aMag : 1;
 
         this.vel[i3] = (this.vel[i3] + ax * aScale * subDt) * velDamp;
@@ -587,8 +587,8 @@ export class SailClothSim {
 
         // Clamp max particle velocity
         const vMag = Math.hypot(this.vel[i3], this.vel[i3 + 1], this.vel[i3 + 2]);
-        if (vMag > 26) {
-          const vs = 26 / vMag;
+        if (vMag > 34) {
+          const vs = 34 / vMag;
           this.vel[i3] *= vs;
           this.vel[i3 + 1] *= vs;
           this.vel[i3 + 2] *= vs;
@@ -1018,10 +1018,14 @@ export class SailClothSim {
         flowState = 0;
       }
 
-      // Aerodynamic added-mass damping opposes normal cloth velocity (ultralight nylon moves a large
-      // column of surrounding air per unit fabric mass -> smooth, graceful, fluid motion without twitching!)
-      const dampGain = this.kind === 'spinnaker' ? 1.25 : 1.45;
-      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(2.5, relSpd * dampGain);
+      // Directional aerodynamic damping:
+      // - When cloth is actively FILLING in the direction of wind pressure (clothVn * cpPressure > 0),
+      //   air rushes into the canopy with light resistance -> crisp, snappy, realistic fill!
+      // - When cloth rebounds/oscillates AGAINST wind pressure, strong fluid added-mass damping catches it smoothly!
+      const baseDampGain = this.kind === 'spinnaker' ? 1.15 : 1.35;
+      const isFillingWithWind = clothVn * cpPressure > 0;
+      const effDampGain = isFillingWithWind ? baseDampGain * 0.32 : baseDampGain * 1.30;
+      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(1.8, relSpd * effDampGain);
       const normalForceMag = q * area * cpPressure * this.config.aeroLoadScale + dampForce;
 
       // Apply internal inflation pressure strictly along the TRUE outward normal on spinnakers

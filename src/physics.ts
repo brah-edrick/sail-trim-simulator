@@ -657,23 +657,65 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   const boatSpeedKnots = Math.max(0.2, polarBase * inIronsFactor * speedEffMultiplier);
   const awFinal = computeApparentWind(tws, signedTwaRad, boatSpeedKnots);
 
-  const lateralForceFactor = Math.sin(degToRad(clamp(awFinal.absAwaDeg, 0, 180))) * (wingOnWingActive ? 0.55 : 1.0);
-  // Center of effort drops with reefing (hoistScale^1.6) — huge realistic heel reduction!
-  const sailAreaFactor =
-    (main.active ? (isFractional ? 0.60 : 0.50) * Math.pow(main.hoistScale, 1.65) * main.footScale : 0) +
-    (genoa.active ? (isFractional ? 0.40 : 0.52) * genoaAreaMult : 0) +
-    (spinnaker.active ? (rig.kiteHoist === 'masthead' ? 0.68 : 0.56) * spinAreaMult : 0);
-  const powerCamberFactor = main.active ? 0.8 + main.camberDepth * 2.2 : 1.0;
-  const rawHeelDeg =
-    Math.pow(awFinal.aws / 13.5, 1.65) *
-    15.5 *
-    lateralForceFactor *
-    sailAreaFactor *
-    powerCamberFactor *
-    (0.35 + 0.65 * (1 - (main.active ? main.luffingAmount * 0.7 : 0))) *
-    inIronsFactor;
+  // Realistic yacht heeling moment:
+  // Aerodynamic lift acts PERPENDICULAR to apparent wind (sideways force ~ cos(boom/chord angle)),
+  // so steady heel is HIGHEST on Close-Hauled (highest AWS + sails sheeted near centerline),
+  // decreases steadily through Close Reach -> Beam Reach -> Broad Reach -> Dead Run (~1-2°),
+  // EXCEPT when flying a huge high-CE spinnaker on a Beam/Tight Reach (drastic broaching heel!).
+  const awaRad = degToRad(clamp(awFinal.absAwaDeg, 0, 180));
+  const liftDriveDecay = lerp(1.06, 0.62, clamp((awFinal.absAwaDeg - 35) / 110, 0, 1));
 
-  const heelRad = tackSign * degToRad(clamp(rawHeelDeg, 0, 32));
+  let totalHeelMoment = 0;
+  if (main.active) {
+    // Force acts ~perpendicular to boom: cos(boomAngle) is ~0.99 close-hauled, ~0.72 beam reach, ~0.20 running!
+    const mainLat = Math.cos(clamp(Math.abs(main.boomAngleRad), 0, 1.48)) * liftDriveDecay;
+    // Center of effort drops dramatically when reefed (hoistScale^1.65)
+    const mainAreaCE = (isFractional ? 0.62 : 0.52) * Math.pow(main.hoistScale, 1.65) * main.footScale;
+    const mainPower =
+      (0.80 + main.camberDepth * 1.9) *
+      (0.28 + 0.72 * (1 - main.luffingAmount * 0.75)) *
+      (1 - clamp((main.twistRad - 0.25) * 0.45, 0, 0.28));
+    totalHeelMoment += mainLat * mainAreaCE * mainPower;
+  }
+
+  if (genoa.active && genoaAreaMult > 0.04) {
+    // Wing-on-wing poled out to windward counter-balances the mainsail, keeping the boat nearly upright!
+    const genoaLat = wingOnWingActive
+      ? -0.32
+      : Math.cos(degToRad(clamp(genoa.sheetingAngleDeg, 8, 86))) * liftDriveDecay;
+    const genoaAreaCE = (isFractional ? 0.40 : 0.50) * genoaAreaMult;
+    const genoaPower =
+      (0.30 + 0.70 * (1 - genoa.luffingAmount * 0.75)) * (1 - genoa.blanketing * 0.65);
+    totalHeelMoment += genoaLat * genoaAreaCE * genoaPower;
+  }
+
+  if (spinnaker.active && spinOpenFrac > 0.04) {
+    // High-CE masthead spinnaker generates drastic sideways heeling force when reaching (AWA 45-85°),
+    // then swings almost straight forward (minimal steady heel) on a dead run (AWA 135-180°)!
+    const spinLat =
+      awFinal.absAwaDeg < 115
+        ? clamp(Math.cos(degToRad(clamp(awFinal.absAwaDeg - 18, 0, 88))), 0.12, 0.96)
+        : lerp(0.14, 0.04, clamp((awFinal.absAwaDeg - 115) / 65, 0, 1));
+    const spinAreaCE = (rig.kiteHoist === 'masthead' ? 0.95 : 0.76) * spinAreaMult;
+    const spinPower =
+      (0.32 + 0.68 * spinnaker.fullness) *
+      (1 - spinnaker.collapseAmount * 0.65) *
+      (1 - spinnaker.blanketing * 0.55);
+    totalHeelMoment += spinLat * spinAreaCE * spinPower;
+  }
+
+  // Wind pressure scales with AWS^1.75; keel righting moment rises nonlinearly past ~24°
+  const rawHeelLinear =
+    Math.pow(awFinal.aws / 15.2, 1.75) *
+    15.4 *
+    Math.max(0, totalHeelMoment) *
+    inIronsFactor *
+    (0.92 + 0.08 * Math.sin(awaRad));
+  const clampedHeelDeg =
+    rawHeelLinear <= 24 ? rawHeelLinear : 24 + 10 * Math.tanh((rawHeelLinear - 24) / 14);
+  const spinRollRad = spinnaker.active ? degToRad(spinnaker.rollOscillation * 3.8) : 0;
+
+  const heelRad = tackSign * degToRad(clamp(clampedHeelDeg, 0, 34)) + spinRollRad;
   const pitchRad =
     Math.sin(timeSec * 1.45) * degToRad(0.72) * clamp(tws / 18, 0.3, 1.3) -
     degToRad(spinnaker.active ? 0.55 : 0);
