@@ -192,14 +192,20 @@ export class SailPhysicsEngine {
       timeSec,
       mainActive: phys.main.active,
       mainBoomAngleRad: phys.main.boomAngleRad,
+      mainTwistRad: phys.main.twistRad,
       mainTopY: mainTopPt[1],
       mainChordLen: BOAT_DIMS.boomLength * phys.main.footScale,
+      mainSheet: state.main.mainSheet,
       genoaActive: phys.genoa.active,
       genoaFurlScale: phys.genoa.furlScale,
       genoaWingOnWing: phys.genoa.wingOnWingActive,
       genoaClewLocal: phys.genoa.active ? this.telemetry.genoaClew : phys.genoa.clewLocal,
       genoaSheet: state.genoa.jibSheet,
       genoaInhauler: state.genoa.useInhauler ? state.genoa.inhauler : 0,
+      spinActive: phys.spinnaker.active,
+      spinOpenFrac: clamp(1 - phys.spinnaker.snufferSock, 0, 1),
+      spinClewLocal: phys.spinnaker.active ? this.telemetry.spinClew : phys.spinnaker.clewLocal,
+      spinSheet: state.spinnaker.spinSheet,
     });
 
     // --- 1. MAINSAIL CLOTH SIMULATION ---

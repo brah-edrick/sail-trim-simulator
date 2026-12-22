@@ -761,10 +761,12 @@ export function initUI(state: AppState, actions: UIActions): UIController {
         const tw = Math.max(0, live.mainProfiles[2].chordAngleDeg - live.mainProfiles[0].chordAngleDeg);
         const reefTag = phys.main.reefLevel > 0 ? `Reef ${phys.main.reefLevel} • ` : '';
         const summary =
-          live.mainTotals.backwindFrac > 0.35
-            ? 'Luff backwinded by tight genoa slot — ease genoa or inhauler'
+          live.mainTotals.backwindFrac > 0.30
+            ? phys.spinnaker.active
+              ? 'Luff backwinded by tight spinnaker slot — ease spinnaker sheet'
+              : 'Luff backwinded by tight genoa slot — ease genoa or inhauler'
             : d.summary;
-        const status = live.mainTotals.backwindFrac > 0.35 ? 'warning' : d.status;
+        const status = live.mainTotals.backwindFrac > 0.30 ? 'warning' : d.status;
         return {
           ...d,
           status,
@@ -801,14 +803,24 @@ export function initUI(state: AppState, actions: UIActions): UIController {
         } else if (sp.snufferSock > 0.08) {
           status = 'warning';
           summary = `Snuffer sock ${sockPct}% — controlling hoist/douse`;
-        } else if (live.spinTotals.shadowFrac > 0.45) {
+        } else if (live.spinTotals.shadowFrac > 0.38) {
           status = 'alert';
-          summary =
-            sp.type === 'asym'
+          const mainOverTrimmedDownwind =
+            phys.main.active && phys.absTwaDeg > 125 && Math.abs(phys.main.boomAngleRad) < 0.98;
+          summary = mainOverTrimmedDownwind
+            ? `Blanketed by over-trimmed mainsail (${shadowPct}%) — ease mainsheet out!`
+            : sp.type === 'asym'
               ? state.bowsprit
-                ? 'Blanketed by mainsail wake — heat up or ease tackline'
-                : 'Blanketed behind main — extend bowsprit or heat up'
-              : 'Blanketed by mainsail wake — square pole aft with guy';
+                ? `Blanketed by mainsail wake (${shadowPct}%) — heat up or ease tackline`
+                : `Blanketed behind mainsail (${shadowPct}%) — extend bowsprit or heat up`
+              : `Blanketed by mainsail wake (${shadowPct}%) — square pole aft with guy`;
+        } else if (live.spinTotals.shadowFrac > 0.22) {
+          status = 'warning';
+          const mainOverTrimmed =
+            phys.main.active && phys.absTwaDeg > 110 && Math.abs(phys.main.boomAngleRad) < 0.92;
+          summary = mainOverTrimmed
+            ? `Mainsail wake disturbing kite (${shadowPct}%) — ease mainsheet`
+            : `Partial mainsail wind shadow (${shadowPct}%) — clear air with trim or heading`;
         } else if (live.spinTotals.luffingFrac > 0.45) {
           status = 'alert';
           summary =

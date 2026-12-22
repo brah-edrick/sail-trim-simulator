@@ -16,11 +16,13 @@ export interface WindFieldContext {
   leewardSign: 1 | -1;
   boatSpeedMs: number;
   timeSec: number;
-  // Mainsail wake geometry (for blanketing downstream sails)
+  // Mainsail wake & slot geometry (for blanketing downstream sails & reaching slot interaction)
   mainActive: boolean;
   mainBoomAngleRad: number;
+  mainTwistRad: number;
   mainTopY: number;
   mainChordLen: number;
+  mainSheetTightness: number;  // 0..1
   // Genoa slot interaction (for upwash/backwind on mainsail)
   genoaActive: boolean;
   genoaFurlScale: number;
@@ -29,6 +31,12 @@ export interface WindFieldContext {
   genoaClewZ: number;
   genoaSheetTightness: number; // 0..1
   genoaInhauler: number;       // 0..1
+  // Spinnaker slot interaction (for reaching backwind onto mainsail!)
+  spinActive: boolean;
+  spinOpenFrac: number;
+  spinClewX: number;
+  spinClewZ: number;
+  spinSheetTightness: number;  // 0..1
 }
 
 export interface LocalWindSample {
@@ -49,14 +57,20 @@ export function buildWindFieldContext(params: {
   timeSec: number;
   mainActive: boolean;
   mainBoomAngleRad: number;
+  mainTwistRad: number;
   mainTopY: number;
   mainChordLen: number;
+  mainSheet: number;
   genoaActive: boolean;
   genoaFurlScale: number;
   genoaWingOnWing: boolean;
   genoaClewLocal: [number, number, number];
   genoaSheet: number;
   genoaInhauler: number;
+  spinActive: boolean;
+  spinOpenFrac: number;
+  spinClewLocal: [number, number, number];
+  spinSheet: number;
 }): WindFieldContext {
   const tackSign: 1 | -1 = params.signedTwaDeg >= 0 ? 1 : -1;
   return {
@@ -69,8 +83,10 @@ export function buildWindFieldContext(params: {
     timeSec: params.timeSec,
     mainActive: params.mainActive,
     mainBoomAngleRad: params.mainBoomAngleRad,
+    mainTwistRad: params.mainTwistRad,
     mainTopY: params.mainTopY,
     mainChordLen: params.mainChordLen,
+    mainSheetTightness: params.mainSheet,
     genoaActive: params.genoaActive,
     genoaFurlScale: params.genoaFurlScale,
     genoaWingOnWing: params.genoaWingOnWing,
@@ -78,6 +94,11 @@ export function buildWindFieldContext(params: {
     genoaClewZ: params.genoaClewLocal[2],
     genoaSheetTightness: params.genoaSheet,
     genoaInhauler: params.genoaInhauler,
+    spinActive: params.spinActive,
+    spinOpenFrac: params.spinOpenFrac,
+    spinClewX: params.spinClewLocal[0],
+    spinClewZ: params.spinClewLocal[2],
+    spinSheetTightness: params.spinSheet,
   };
 }
 
@@ -111,48 +132,98 @@ export function sampleLocalWind(
   let shadowFactor = 0;
   let backwindFactor = 0;
 
-  // 2. Mainsail 3D Downwind Wind Shadow (affects Genoa and Spinnaker when running deep!)
-  if (sailKind !== 'main' && ctx.mainActive && y < ctx.mainTopY + 1.2) {
-    // Mainsail chord spans from mast (0, z_mast) to boom end along mainBoomAngleRad
-    const boomDx = Math.sin(ctx.mainBoomAngleRad);
-    const boomDz = Math.cos(ctx.mainBoomAngleRad);
-    const mainMidX = boomDx * ctx.mainChordLen * 0.45;
-    const mainMidZ = BOAT_DIMS.mastBaseZ + boomDz * ctx.mainChordLen * 0.45;
-
-    // Unit vector pointing DOWNWIND along local wind flow
+  // 2. Mainsail 3D Downwind Wind Shadow (exact ray-vs-twisted-mainsail-segment projection!)
+  // Trimming the mainsheet IN sweeps the mainsail across the wind -> blankets & collapses the spinnaker!
+  // Easing the mainsheet OUT, reefing the main, dropping the main, extending the bowsprit,
+  // or squaring the spinnaker pole aft moves the kite cleanly OUT of the wake shadow!
+  if (sailKind !== 'main' && ctx.mainActive && y < ctx.mainTopY + 1.4 && y > 1.2) {
     const baseSpd = Math.hypot(vx, vz) || 1;
     const wDirX = vx / baseSpd;
     const wDirZ = vz / baseSpd;
+    // Cross-wind perpendicular axis
+    const pX = -wDirZ;
+    const pZ = wDirX;
 
-    // Vector from mainsail center to sample point (x, z)
-    const rx = x - mainMidX;
-    const rz = z - mainMidZ;
-    // Distance downstream along wind direction (> 0 means DOWNWIND of mainsail!)
-    const downDist = rx * wDirX + rz * wDirZ;
-    // Cross-wind offset from wake centerline
-    const crossDist = Math.abs(-rx * wDirZ + rz * wDirX);
+    // Exact mainsail horizontal chord segment P0 (mast) -> P1 (twisted leech) at height y
+    const vM = clamp((y - 2.1) / Math.max(1.5, ctx.mainTopY - 2.1), 0, 1);
+    const roach = 0.52 * Math.sin(Math.PI * Math.pow(vM, 0.78));
+    const chordY = Math.max(0.45, ctx.mainChordLen * (1 - 0.80 * Math.pow(vM, 1.32)) + roach);
+    const yawY = ctx.mainBoomAngleRad + ctx.leewardSign * ctx.mainTwistRad * Math.pow(vM, 1.15);
 
-    if (downDist > 0.3 && downDist < 12.0) {
-      // Wake half-width projected perpendicular to wind
-      const mainProjWidth =
-        Math.abs(-boomDx * wDirZ + boomDz * wDirX) * ctx.mainChordLen * 0.56 + 0.45 + downDist * 0.11;
-      const lateralMask = Math.exp(-Math.pow(crossDist / Math.max(0.8, mainProjWidth), 2.2));
-      const distFade = clamp(1 - (downDist - 1.5) / 11.5, 0.25, 1.0) * clamp(downDist / 1.4, 0, 1);
-      const heightMask = clamp((ctx.mainTopY + 0.8 - y) / 2.2, 0, 1);
+    const p0x = 0;
+    const p0z = BOAT_DIMS.mastBaseZ;
+    const p1x = Math.sin(yawY) * chordY;
+    const p1z = BOAT_DIMS.mastBaseZ + Math.cos(yawY) * chordY;
 
-      shadowFactor = clamp(lateralMask * distFade * heightMask * 0.92, 0, 0.86);
+    // Project mainsail segment [P0, P1] onto cross-wind axis and downwind axis
+    const s0 = p0x * pX + p0z * pZ;
+    const s1 = p1x * pX + p1z * pZ;
+    const sMin = Math.min(s0, s1);
+    const sMax = Math.max(s0, s1);
+    const sPt = x * pX + z * pZ;
 
-      // Slow wind sharply inside the wake & add turbulent wake eddies!
-      const wakeAtten = 1 - shadowFactor * 0.80;
-      const eddyX = Math.sin(ctx.timeSec * 4.8 + y * 1.1 + z * 0.7) * shadowFactor * baseSpd * 0.16;
-      const eddyY = Math.cos(ctx.timeSec * 3.9 + x * 1.3 + y * 0.8) * shadowFactor * baseSpd * 0.12;
+    // Interpolate closest point along segment in cross-wind projection to measure exact downstream distance
+    const segCrossSpan = s1 - s0;
+    const tSeg = Math.abs(segCrossSpan) > 1e-4 ? clamp((sPt - s0) / segCrossSpan, 0, 1) : 0.5;
+    const hitX = p0x + (p1x - p0x) * tSeg;
+    const hitZ = p0z + (p1z - p0z) * tSeg;
+    const downDist = (x - hitX) * wDirX + (z - hitZ) * wDirZ;
+
+    if (downDist > 0.25 && downDist < 14.0) {
+      // Distance outside the mainsail's projected shadow band [sMin, sMax]
+      const edgeDist = sPt < sMin ? sMin - sPt : sPt > sMax ? sPt - sMax : 0;
+      // Turbulent wake spreads downstream (~12° half-angle); wider behind a broadside/over-trimmed main!
+      const projSpan = Math.abs(sMax - sMin);
+      const blockageBoost = clamp(projSpan / Math.max(0.8, chordY), 0.35, 1.0);
+      const wakeMargin = 0.52 + downDist * 0.19;
+      const lateralMask = edgeDist <= 0 ? 1.0 : Math.exp(-Math.pow(edgeDist / wakeMargin, 1.9));
+      const distFade = clamp(1 - (downDist - 1.2) / 13.5, 0.25, 1.0) * clamp(downDist / 1.1, 0, 1);
+      const heightMask = clamp((ctx.mainTopY + 0.9 - y) / 2.0, 0, 1);
+
+      shadowFactor = clamp(lateralMask * distFade * heightMask * (0.62 + 0.36 * blockageBoost), 0, 0.92);
+
+      // Slow wind sharply inside the mainsail's turbulent wake & inject chaotic downwind eddies!
+      const wakeAtten = 1 - shadowFactor * 0.84;
+      const eddyX = Math.sin(ctx.timeSec * 5.2 + y * 1.15 + z * 0.8) * shadowFactor * baseSpd * 0.20;
+      const eddyY = Math.cos(ctx.timeSec * 4.3 + x * 1.3 + y * 0.85) * shadowFactor * baseSpd * 0.15;
       vx = vx * wakeAtten + eddyX;
       vy += eddyY;
       vz = vz * wakeAtten;
     }
+
+    // 2b. Reaching Mainsail -> Spinnaker Slot & Upwash Interaction (TWA 75°..132°):
+    // When reaching with a spinnaker, an over-trimmed mainsail chokes the slot exit behind the kite leech,
+    // slowing & deflecting exit airflow; a well-eased main keeps the slot open and adds clean upwash!
+    if (sailKind === 'spinnaker' && ctx.absTwaDeg < 132 && shadowFactor < 0.35) {
+      const idealBoomDeg = clamp((ctx.absTwaDeg - 36) * 0.72, 10, 74);
+      const actualBoomDeg = (Math.abs(ctx.mainBoomAngleRad) * 180) / Math.PI;
+      const mainOverTrim = clamp((idealBoomDeg - actualBoomDeg - 6) / 26, 0, 1);
+      // Affects spinnaker leech/aft region near the slot (z > -4.5m)
+      const slotProximity = clamp((z + 5.2) / 4.8, 0, 1) * clamp((ctx.mainTopY - y) / 3.0, 0, 1);
+      if (mainOverTrim > 0.02 && slotProximity > 0.02) {
+        const chokeAmt = mainOverTrim * slotProximity;
+        // High-pressure stagnation ahead of an over-trimmed mainsail chokes the slot exit behind the kite leech!
+        const slow = 1 - chokeAmt * 0.48;
+        const deflRad = ctx.tackSign * degToRad(16 * chokeAmt);
+        const cD = Math.cos(deflRad), sD = Math.sin(deflRad);
+        const nvx = (vx * cD - vz * sD) * slow;
+        const nvz = (vx * sD + vz * cD) * slow;
+        vx = nvx;
+        vz = nvz;
+        shadowFactor = Math.max(shadowFactor, chokeAmt * 0.56);
+      } else if (slotProximity > 0.05) {
+        // Clean open mainsail induces mild favorable upwash (+2.5° lift) ahead of the mast!
+        const liftRad = -ctx.tackSign * degToRad(2.5 * slotProximity);
+        const cL = Math.cos(liftRad), sL = Math.sin(liftRad);
+        const nvx = vx * cL - vz * sL;
+        const nvz = vx * sL + vz * cL;
+        vx = nvx;
+        vz = nvz;
+      }
+    }
   }
 
-  // 3. Genoa Slot Interaction onto Mainsail (upwind & reaching!)
+  // 3. Genoa & Spinnaker Slot Interaction onto Mainsail (upwind & reaching!)
   if (
     sailKind === 'main' &&
     ctx.genoaActive &&
@@ -179,6 +250,29 @@ export function sampleLocalWind(
       vx = nvx * venturi;
       vz = nvz * venturi;
       backwindFactor = clamp(choke * slotProx, 0, 1);
+    }
+  } else if (
+    sailKind === 'main' &&
+    ctx.spinActive &&
+    ctx.spinOpenFrac > 0.25 &&
+    ctx.absTwaDeg < 130
+  ) {
+    // Over-sheeted reaching spinnaker exhausts into the leeward side of the mainsail luff -> real main backwind!
+    const forwardMask = clamp(1 - (z - BOAT_DIMS.mastBaseZ) / 3.4, 0, 1);
+    if (forwardMask > 0.02) {
+      const choke = clamp((ctx.spinSheetTightness - 0.70) * 3.6, 0, 1.2);
+      const slotGap = Math.max(0, Math.abs(ctx.spinClewX) - Math.abs(x));
+      const prox = clamp(1.55 - slotGap / 3.4, 0.2, 1) * forwardMask * ctx.spinOpenFrac;
+      if (choke > 0.02 && prox > 0.02) {
+        const deflectRad = -ctx.tackSign * degToRad(choke * 20.0) * prox;
+        const cosD = Math.cos(deflectRad);
+        const sinD = Math.sin(deflectRad);
+        const nvx = vx * cosD - vz * sinD;
+        const nvz = vx * sinD + vz * cosD;
+        vx = nvx;
+        vz = nvz;
+        backwindFactor = clamp(choke * prox, 0, 1);
+      }
     }
   }
 

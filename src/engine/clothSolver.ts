@@ -979,8 +979,12 @@ export class SailClothSim {
         entryAoADeg < -36 &&
         windCtx.absTwaDeg < 156;
 
-      if (wSample.shadowFactor > 0.52) {
-        cpPressure = 0.12 * Math.max(0, sinChordA);
+      if (wSample.shadowFactor > 0.42) {
+        // Inside the mainsail's 3D turbulent wake shadow: inflation pressure collapses & eddy buffeting takes over!
+        const wakeDepth = clamp((wSample.shadowFactor - 0.42) / 0.48, 0, 1);
+        const eddyBuffet =
+          Math.sin(windCtx.timeSec * 7.5 + vMid * 5.5 + uMid * 4.2) * 0.22 * wakeDepth;
+        cpPressure = lerp(0.18, -0.06, wakeDepth) * Math.max(0.2, sinChordA) + eddyBuffet;
         flowState = -2;
       } else if (isSpinLuffCurling) {
         // REAL SPINNAKER LUFF CURL: Negative pressure right at the curved leading edge folds it inward!
@@ -1005,7 +1009,9 @@ export class SailClothSim {
         const liftFactor = isDownwindDrag
           ? clamp(0.62 + 0.72 * sinChordA, 0.42, 1.35)
           : clamp(0.32 + 2.8 * sinChordA, 0.32, 1.42);
-        cpPressure = liftFactor * airfoilSuction;
+        // Smoothly attenuate pressure as a sail begins entering partial wake shadow (0.12..0.42)
+        const partialShadowAtten = clamp(1 - wSample.shadowFactor * 1.15, 0.28, 1.0);
+        cpPressure = liftFactor * airfoilSuction * partialShadowAtten;
         flowState = 1;
 
         if (uMid > 0.72 && stripLeechHook[ivRow] > 0.25 && !isDownwindDrag) {
@@ -1082,7 +1088,9 @@ export class SailClothSim {
       if (uMid < 0.32) {
         luffEdgeArea += area;
         if (flowState === -1) luffArea += area;
-        if (wSample.backwindFactor > 0.30 && chordAoADeg < 8) backwindArea += area;
+        if (wSample.backwindFactor > 0.30 && (chordAoADeg < 14 || wSample.backwindFactor > 0.55)) {
+          backwindArea += area;
+        }
       }
       if (flowState === 0) stallArea += area;
       if (wSample.shadowFactor > 0.40) shadowArea += area;
