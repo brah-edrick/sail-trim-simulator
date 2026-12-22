@@ -1,0 +1,940 @@
+import { clamp, lerp } from '../physics';
+import { LocalWindSample, WindFieldContext, sampleLocalWind } from './windField';
+
+export type SailKind = 'main' | 'genoa' | 'spinnaker';
+
+export interface RopeTether {
+  nodeIndex: number;
+  ax: number;
+  ay: number;
+  az: number;
+  maxLength: number;
+  compliance: number;
+  /** Optional bilateral (rod/pinned) vs unilateral (rope: pulls only when taut) */
+  bilateral?: boolean;
+}
+
+export interface PinConstraint {
+  nodeIndex: number;
+  x: number;
+  y: number;
+  z: number;
+  /** Stiffness 1.0 = hard pin, <1 = soft anchor */
+  weight?: number;
+}
+
+export interface ClothAeroTotals {
+  driveForceN: number;        // Forward drive (-Z) in Newtons
+  sideForceN: number;         // Lateral force (+X) in Newtons
+  heelMomentNm: number;       // Heeling moment around waterline (N*m)
+  avgEfficiency: number;      // 0..1 attached flow efficiency
+  luffingFrac: number;        // 0..1 fraction of leading-edge triangles with negative pressure
+  stallFrac: number;          // 0..1 fraction of triangles in separated stall
+  shadowFrac: number;         // 0..1 fraction of triangles blanketed in wake
+  backwindFrac: number;       // 0..1 fraction of luff backwinded by genoa slot
+  clewPos: [number, number, number];
+  headPos: [number, number, number];
+  tackPos: [number, number, number];
+}
+
+export interface SailSliceProfile {
+  heightFrac: number;         // e.g. 0.25, 0.50, 0.75
+  depthPct: number;           // Measured max camber / chord (%)
+  draftPosPct: number;        // Measured % chord of max camber
+  chordAngleDeg: number;      // Measured chord yaw from centerline (deg)
+  /** Normalized 2D points [x in 0..1, y = camber/chord] for live VSPARS HUD scan */
+  points: [number, number][];
+}
+
+export interface ClothConfig {
+  kind: SailKind;
+  segU: number;               // Chordwise segments (luff -> leech)
+  segV: number;               // Spanwise segments (foot -> head)
+  arealDensityKgM2: number;   // ~0.26 Dacron main, ~0.22 genoa, ~0.055 nylon kite
+  warpCompliance: number;     // Vertical stretch compliance
+  weftCompliance: number;     // Horizontal stretch compliance
+  shearCompliance: number;    // Diagonal bias compliance
+  bendCompliance: number;     // Out-of-plane cloth bending compliance
+  battenRows?: number[];      // Specific iv rows reinforced as stiff fiberglass battens (mainsail!)
+  battenStartU?: number[];    // Starting u fraction for each batten (0 = full batten, 0.45 = partial)
+  battenCompliance?: number;
+  leechEdgeCompliance: number;
+}
+
+interface DistConstraint {
+  i: number;
+  j: number;
+  rest: number;
+  baseRest: number;
+  compliance: number;
+  /** True = membrane tension-only (buckles freely under compression -> REAL wrinkles & curl!) */
+  tensionOnly: boolean;
+  /** Category for dynamic control-line rest-length scaling */
+  tag: 0 | 1 | 2 | 3 | 4; // 0=interior, 1=leechTape, 2=luffTape, 3=footTape, 4=batten
+}
+
+const AIR_DENSITY = 1.225; // kg/m^3
+
+/**
+ * Real-time XPBD Anisotropic Membrane + Coupled 3D Aerodynamic Pressure Solver.
+ * Operates in flat typed arrays for ~1ms/frame performance with unconditional stability.
+ */
+export class SailClothSim {
+  readonly kind: SailKind;
+  readonly segU: number;
+  readonly segV: number;
+  readonly cols: number;
+  readonly rows: number;
+  readonly nodeCount: number;
+
+  // Particle buffers (boat-local meters)
+  readonly pos: Float32Array;
+  readonly prevPos: Float32Array;
+  readonly vel: Float32Array;
+  readonly invMass: Float32Array;
+  readonly force: Float32Array;
+  readonly normals: Float32Array;
+
+  // Per-vertex live aerodynamic diagnostics (drives pressure heatmap + real physics telltales!)
+  // flowState: +1 = clean attached lift, 0 = stalled/separated, -1 = luffing/negative pressure, -2 = wake shadow
+  readonly vertexFlowState: Float32Array;
+  readonly vertexPressure: Float32Array;
+  readonly vertexShadow: Float32Array;
+  readonly vertexAoADeg: Float32Array;
+
+  // Triangle index list (matches Three.js grid BufferGeometry!)
+  readonly indices: Uint16Array;
+  readonly triCount: number;
+
+  private constraints: DistConstraint[] = [];
+  private config: ClothConfig;
+  private windScratch: LocalWindSample = { vx: 0, vy: 0, vz: 0, speed: 0, shadowFactor: 0, backwindFactor: 0 };
+
+  // Dynamic rest-length multipliers driven by control lines
+  leechTapeScale = 1.0;
+  luffTapeScale = 1.0;
+  footTapeScale = 1.0;
+
+  // Optional custom per-particle collision callback resolved inside every XPBD substep
+  resolveCollision?: (pos: Float32Array, idx3: number, iu: number, iv: number, u: number, v: number) => void;
+
+  // Cached aerodynamic totals from the last step
+  totals: ClothAeroTotals = {
+    driveForceN: 0,
+    sideForceN: 0,
+    heelMomentNm: 0,
+    avgEfficiency: 0.9,
+    luffingFrac: 0,
+    stallFrac: 0,
+    shadowFrac: 0,
+    backwindFrac: 0,
+    clewPos: [0, 0, 0],
+    headPos: [0, 0, 0],
+    tackPos: [0, 0, 0],
+  };
+
+  constructor(config: ClothConfig) {
+    this.config = config;
+    this.kind = config.kind;
+    this.segU = config.segU;
+    this.segV = config.segV;
+    this.cols = config.segU + 1;
+    this.rows = config.segV + 1;
+    this.nodeCount = this.cols * this.rows;
+
+    this.pos = new Float32Array(this.nodeCount * 3);
+    this.prevPos = new Float32Array(this.nodeCount * 3);
+    this.vel = new Float32Array(this.nodeCount * 3);
+    this.invMass = new Float32Array(this.nodeCount);
+    this.force = new Float32Array(this.nodeCount * 3);
+    this.normals = new Float32Array(this.nodeCount * 3);
+
+    this.vertexFlowState = new Float32Array(this.nodeCount);
+    this.vertexPressure = new Float32Array(this.nodeCount);
+    this.vertexShadow = new Float32Array(this.nodeCount);
+    this.vertexAoADeg = new Float32Array(this.nodeCount);
+
+    this.triCount = this.segU * this.segV * 2;
+    this.indices = new Uint16Array(this.triCount * 3);
+    let ptr = 0;
+    for (let iv = 0; iv < this.segV; iv++) {
+      for (let iu = 0; iu < this.segU; iu++) {
+        const a = iv * this.cols + iu;
+        const b = a + 1;
+        const c = (iv + 1) * this.cols + iu + 1;
+        const d = (iv + 1) * this.cols + iu;
+        this.indices[ptr++] = a;
+        this.indices[ptr++] = b;
+        this.indices[ptr++] = d;
+        this.indices[ptr++] = b;
+        this.indices[ptr++] = c;
+        this.indices[ptr++] = d;
+      }
+    }
+  }
+
+  nodeIndex(iu: number, iv: number): number {
+    return iv * this.cols + iu;
+  }
+
+  /**
+   * Initialize (or rebuild when sail cut / rig / reef changes) the cloth's 3D rest geometry
+   * and build all warp, weft, shear, batten, and edge-tape constraints from that real cut!
+   *
+   * `evalCutRestPos(u, v)` returns the designed 3D unstretched cut shape of the sail
+   * (including built-in broadseaming camber, roach, or A/S spinnaker SF/SMG/SLU/SLE panel cut!).
+   * `preservePositions` allows updating rest lengths smoothly without snapping velocity on minor changes.
+   */
+  buildFromCut(
+    evalCutRestPos: (u: number, v: number) => [number, number, number],
+    resetState = true
+  ): void {
+    const restPos = new Float32Array(this.nodeCount * 3);
+    for (let iv = 0; iv < this.rows; iv++) {
+      const v = iv / this.segV;
+      for (let iu = 0; iu < this.cols; iu++) {
+        const u = iu / this.segU;
+        const [x, y, z] = evalCutRestPos(u, v);
+        const i3 = (iv * this.cols + iu) * 3;
+        restPos[i3] = x;
+        restPos[i3 + 1] = y;
+        restPos[i3 + 2] = z;
+        if (resetState) {
+          this.pos[i3] = x;
+          this.pos[i3 + 1] = y;
+          this.pos[i3 + 2] = z;
+          this.prevPos[i3] = x;
+          this.prevPos[i3 + 1] = y;
+          this.prevPos[i3 + 2] = z;
+          this.vel[i3] = 0;
+          this.vel[i3 + 1] = 0;
+          this.vel[i3 + 2] = 0;
+        }
+      }
+    }
+
+    // Compute realistic vertex masses from tributary triangle areas
+    const mass = new Float32Array(this.nodeCount);
+    const rho = this.config.arealDensityKgM2;
+    for (let t = 0; t < this.triCount; t++) {
+      const ia = this.indices[t * 3];
+      const ib = this.indices[t * 3 + 1];
+      const ic = this.indices[t * 3 + 2];
+      const ax = restPos[ia * 3], ay = restPos[ia * 3 + 1], az = restPos[ia * 3 + 2];
+      const bx = restPos[ib * 3], by = restPos[ib * 3 + 1], bz = restPos[ib * 3 + 2];
+      const cx = restPos[ic * 3], cy = restPos[ic * 3 + 1], cz = restPos[ic * 3 + 2];
+      const abx = bx - ax, aby = by - ay, abz = bz - az;
+      const acx = cx - ax, acy = cy - ay, acz = cz - az;
+      const nx = aby * acz - abz * acy;
+      const ny = abz * acx - abx * acz;
+      const nz = abx * acy - aby * acx;
+      const area = 0.5 * Math.hypot(nx, ny, nz);
+      const triMass = Math.max(0.015, area * rho);
+      mass[ia] += triMass / 3;
+      mass[ib] += triMass / 3;
+      mass[ic] += triMass / 3;
+    }
+
+    for (let i = 0; i < this.nodeCount; i++) {
+      // Slightly heavier reinforced corners (head, tack, clew) for smooth rope stability
+      const m = Math.max(0.08, mass[i]);
+      this.invMass[i] = 1.0 / m;
+    }
+    // Reinforce clew, tack, head corners
+    const iTack = this.nodeIndex(0, 0);
+    const iClew = this.nodeIndex(this.segU, 0);
+    const iHead = this.nodeIndex(0, this.segV);
+    this.invMass[iTack] = 1.0 / Math.max(0.45, mass[iTack] * 2.5);
+    this.invMass[iClew] = 1.0 / Math.max(0.45, mass[iClew] * 2.5);
+    this.invMass[iHead] = 1.0 / Math.max(0.45, mass[iHead] * 2.5);
+
+    // Build anisotropic membrane constraints from exact restPos distances!
+    const dist = (i: number, j: number): number => {
+      const dx = restPos[i * 3] - restPos[j * 3];
+      const dy = restPos[i * 3 + 1] - restPos[j * 3 + 1];
+      const dz = restPos[i * 3 + 2] - restPos[j * 3 + 2];
+      return Math.max(0.02, Math.hypot(dx, dy, dz));
+    };
+
+    const list: DistConstraint[] = [];
+    const cfg = this.config;
+    const battenRowSet = new Map<number, number>();
+    if (cfg.battenRows && cfg.battenStartU) {
+      for (let k = 0; k < cfg.battenRows.length; k++) {
+        battenRowSet.set(cfg.battenRows[k], cfg.battenStartU[k]);
+      }
+    }
+
+    // 1. Weft (horizontal u) & Warp (vertical v) structural tension-only constraints
+    for (let iv = 0; iv < this.rows; iv++) {
+      for (let iu = 0; iu < this.cols; iu++) {
+        const i = iv * this.cols + iu;
+
+        // Horizontal (weft)
+        if (iu < this.segU) {
+          const j = i + 1;
+          const r = dist(i, j);
+          const isFoot = iv === 0;
+          const battenStart = battenRowSet.get(iv);
+          const isBatten = battenStart !== undefined && iu / this.segU >= battenStart;
+          list.push({
+            i,
+            j,
+            rest: r,
+            baseRest: r,
+            compliance: isBatten ? (cfg.battenCompliance ?? 0.00015) : cfg.weftCompliance,
+            // Battens resist compression too; cloth weft is tension-only (buckles under compression!)
+            tensionOnly: !isBatten,
+            tag: isBatten ? 4 : isFoot ? 3 : 0,
+          });
+        }
+
+        // Vertical (warp)
+        if (iv < this.segV) {
+          const j = i + this.cols;
+          const r = dist(i, j);
+          const isLuff = iu === 0;
+          const isLeech = iu === this.segU;
+          list.push({
+            i,
+            j,
+            rest: r,
+            baseRest: r,
+            compliance: isLeech ? cfg.leechEdgeCompliance : cfg.warpCompliance,
+            tensionOnly: true,
+            tag: isLeech ? 1 : isLuff ? 2 : 0,
+          });
+        }
+
+        // Diagonal shear (bias)
+        if (iu < this.segU && iv < this.segV) {
+          const d1 = dist(i, i + this.cols + 1);
+          const d2 = dist(i + 1, i + this.cols);
+          list.push({
+            i,
+            j: i + this.cols + 1,
+            rest: d1,
+            baseRest: d1,
+            compliance: cfg.shearCompliance,
+            tensionOnly: true,
+            tag: 0,
+          });
+          list.push({
+            i: i + 1,
+            j: i + this.cols,
+            rest: d2,
+            baseRest: d2,
+            compliance: cfg.shearCompliance,
+            tensionOnly: true,
+            tag: 0,
+          });
+        }
+
+        // 2-hop bending resistance (horizontal battens & subtle cloth stiffness)
+        if (iu < this.segU - 1) {
+          const j = i + 2;
+          const r = dist(i, j);
+          const battenStart = battenRowSet.get(iv);
+          const isBatten = battenStart !== undefined && iu / this.segU >= battenStart;
+          list.push({
+            i,
+            j,
+            rest: r,
+            baseRest: r,
+            compliance: isBatten ? (cfg.battenCompliance ?? 0.0002) : cfg.bendCompliance,
+            tensionOnly: !isBatten, // Battens hold roach smooth bilaterally!
+            tag: isBatten ? 4 : 0,
+          });
+        }
+        if (iv < this.segV - 1) {
+          const j = i + this.cols * 2;
+          const r = dist(i, j);
+          list.push({
+            i,
+            j,
+            rest: r,
+            baseRest: r,
+            compliance: cfg.bendCompliance * 1.4,
+            tensionOnly: true,
+            tag: 0,
+          });
+        }
+      }
+    }
+
+    this.constraints = list;
+  }
+
+  /**
+   * Warm-reset / nudge cloth toward a new side (e.g. when switching sail plan or flipping tack instantaneously).
+   */
+  teleportToCut(evalPos: (u: number, v: number) => [number, number, number]): void {
+    for (let iv = 0; iv < this.rows; iv++) {
+      const v = iv / this.segV;
+      for (let iu = 0; iu < this.cols; iu++) {
+        const u = iu / this.segU;
+        const [x, y, z] = evalPos(u, v);
+        const i3 = (iv * this.cols + iu) * 3;
+        this.pos[i3] = x;
+        this.pos[i3 + 1] = y;
+        this.pos[i3 + 2] = z;
+        this.prevPos[i3] = x;
+        this.prevPos[i3 + 1] = y;
+        this.prevPos[i3 + 2] = z;
+        this.vel[i3] = 0;
+        this.vel[i3 + 1] = 0;
+        this.vel[i3 + 2] = 0;
+      }
+    }
+  }
+
+  /**
+   * Advance the coupled aerodynamic + XPBD cloth simulation by `dt` seconds.
+   */
+  step(
+    dt: number,
+    windCtx: WindFieldContext,
+    pins: PinConstraint[],
+    tethers: RopeTether[],
+    substeps = 7
+  ): void {
+    const safeDt = clamp(dt, 0.004, 0.033);
+    const subDt = safeDt / substeps;
+    const invSubDt = 1.0 / subDt;
+    const invSubDt2 = invSubDt * invSubDt;
+
+    // 1. Update dynamic rest lengths for control lines (leech line, halyard/cunningham, outhaul)
+    for (let c = 0; c < this.constraints.length; c++) {
+      const con = this.constraints[c];
+      if (con.tag === 1) con.rest = con.baseRest * this.leechTapeScale;
+      else if (con.tag === 2) con.rest = con.baseRest * this.luffTapeScale;
+      else if (con.tag === 3) con.rest = con.baseRest * this.footTapeScale;
+    }
+
+    // 2. Compute real 3D Aerodynamic Forces & Pressure Field across every triangle!
+    this.computeAerodynamicForces(windCtx);
+
+    // Build quick pin lookup
+    const pinMap = new Map<number, PinConstraint>();
+    for (let k = 0; k < pins.length; k++) {
+      pinMap.set(pins[k].nodeIndex, pins[k]);
+    }
+
+    // 3. XPBD Substeps (predict -> solve constraints -> resolve rig collisions -> update velocity)
+    const gravity = -9.81;
+    // Slight velocity damping to suppress high-frequency numerical ringing while preserving organic flogging
+    const velDamp = this.kind === 'spinnaker' ? 0.992 : 0.988;
+
+    for (let step = 0; step < substeps; step++) {
+      // 3a. Symplectic Euler prediction
+      for (let i = 0; i < this.nodeCount; i++) {
+        const i3 = i * 3;
+        this.prevPos[i3] = this.pos[i3];
+        this.prevPos[i3 + 1] = this.pos[i3 + 1];
+        this.prevPos[i3 + 2] = this.pos[i3 + 2];
+
+        const pin = pinMap.get(i);
+        if (pin && (pin.weight === undefined || pin.weight >= 0.99)) {
+          this.pos[i3] = pin.x;
+          this.pos[i3 + 1] = pin.y;
+          this.pos[i3 + 2] = pin.z;
+          continue;
+        }
+
+        const im = this.invMass[i];
+        const ax = this.force[i3] * im;
+        const ay = this.force[i3 + 1] * im + gravity;
+        const az = this.force[i3 + 2] * im;
+
+        // Clamp acceleration to guarantee unconditional stability in 30kt gusts or sudden snaps
+        const aMag = Math.hypot(ax, ay, az);
+        const maxAccel = 185;
+        const aScale = aMag > maxAccel ? maxAccel / aMag : 1;
+
+        this.vel[i3] = (this.vel[i3] + ax * aScale * subDt) * velDamp;
+        this.vel[i3 + 1] = (this.vel[i3 + 1] + ay * aScale * subDt) * velDamp;
+        this.vel[i3 + 2] = (this.vel[i3 + 2] + az * aScale * subDt) * velDamp;
+
+        // Clamp max particle velocity
+        const vMag = Math.hypot(this.vel[i3], this.vel[i3 + 1], this.vel[i3 + 2]);
+        if (vMag > 26) {
+          const vs = 26 / vMag;
+          this.vel[i3] *= vs;
+          this.vel[i3 + 1] *= vs;
+          this.vel[i3 + 2] *= vs;
+        }
+
+        this.pos[i3] += this.vel[i3] * subDt;
+        this.pos[i3 + 1] += this.vel[i3 + 1] * subDt;
+        this.pos[i3 + 2] += this.vel[i3 + 2] * subDt;
+
+        // Soft pins (e.g. cunningham cringle / partial anchors)
+        if (pin && pin.weight !== undefined && pin.weight < 0.99) {
+          const w = pin.weight;
+          this.pos[i3] += (pin.x - this.pos[i3]) * w;
+          this.pos[i3 + 1] += (pin.y - this.pos[i3 + 1]) * w;
+          this.pos[i3 + 2] += (pin.z - this.pos[i3 + 2]) * w;
+        }
+      }
+
+      // 3b. Solve Anisotropic Membrane & Batten Distance Constraints
+      for (let c = 0; c < this.constraints.length; c++) {
+        const con = this.constraints[c];
+        const i3 = con.i * 3;
+        const j3 = con.j * 3;
+        const dx = this.pos[j3] - this.pos[i3];
+        const dy = this.pos[j3 + 1] - this.pos[i3 + 1];
+        const dz = this.pos[j3 + 2] - this.pos[i3 + 2];
+        const d = Math.hypot(dx, dy, dz);
+        if (d < 1e-6) continue;
+
+        const err = d - con.rest;
+        // Tension-only membranes exert ZERO force under compression -> real wrinkles & curl!
+        if (con.tensionOnly && err <= 0) continue;
+
+        const w1 = pinMap.has(con.i) && (pinMap.get(con.i)!.weight ?? 1) >= 0.99 ? 0 : this.invMass[con.i];
+        const w2 = pinMap.has(con.j) && (pinMap.get(con.j)!.weight ?? 1) >= 0.99 ? 0 : this.invMass[con.j];
+        const wSum = w1 + w2;
+        if (wSum <= 0) continue;
+
+        const alpha = con.compliance * invSubDt2;
+        const lambda = err / (wSum + alpha);
+        const corr = lambda / d;
+
+        if (w1 > 0) {
+          const s1 = corr * w1;
+          this.pos[i3] += dx * s1;
+          this.pos[i3 + 1] += dy * s1;
+          this.pos[i3 + 2] += dz * s1;
+        }
+        if (w2 > 0) {
+          const s2 = corr * w2;
+          this.pos[j3] -= dx * s2;
+          this.pos[j3 + 1] -= dy * s2;
+          this.pos[j3 + 2] -= dz * s2;
+        }
+      }
+
+      // 3c. Solve Real 3D Rope Tether Constraints (sheets, tack line, halyard!)
+      for (let t = 0; t < tethers.length; t++) {
+        const th = tethers[t];
+        const i3 = th.nodeIndex * 3;
+        const dx = this.pos[i3] - th.ax;
+        const dy = this.pos[i3 + 1] - th.ay;
+        const dz = this.pos[i3 + 2] - th.az;
+        const d = Math.hypot(dx, dy, dz);
+        if (d < 1e-6) continue;
+
+        const err = d - th.maxLength;
+        if (!th.bilateral && err <= 0) continue; // Slack rope pulls with zero force!
+
+        const w = this.invMass[th.nodeIndex];
+        const alpha = th.compliance * invSubDt2;
+        const corr = (err / (w + alpha)) * (w / d);
+        this.pos[i3] -= dx * corr;
+        this.pos[i3 + 1] -= dy * corr;
+        this.pos[i3 + 2] -= dz * corr;
+      }
+
+      // 3d. Re-enforce hard pins & resolve rig/foretriangle/snuffer collisions
+      for (let k = 0; k < pins.length; k++) {
+        const pin = pins[k];
+        if (pin.weight === undefined || pin.weight >= 0.99) {
+          const i3 = pin.nodeIndex * 3;
+          this.pos[i3] = pin.x;
+          this.pos[i3 + 1] = pin.y;
+          this.pos[i3 + 2] = pin.z;
+        }
+      }
+
+      if (this.resolveCollision) {
+        for (let iv = 0; iv < this.rows; iv++) {
+          const v = iv / this.segV;
+          for (let iu = 0; iu < this.cols; iu++) {
+            const idx = iv * this.cols + iu;
+            if (pinMap.has(idx) && (pinMap.get(idx)!.weight ?? 1) >= 0.99) continue;
+            this.resolveCollision(this.pos, idx * 3, iu, iv, iu / this.segU, v);
+          }
+        }
+      }
+
+      // 3e. Update velocities from XPBD position deltas
+      for (let i = 0; i < this.nodeCount; i++) {
+        const i3 = i * 3;
+        this.vel[i3] = (this.pos[i3] - this.prevPos[i3]) * invSubDt;
+        this.vel[i3 + 1] = (this.pos[i3 + 1] - this.prevPos[i3 + 1]) * invSubDt;
+        this.vel[i3 + 2] = (this.pos[i3 + 2] - this.prevPos[i3 + 2]) * invSubDt;
+      }
+    }
+
+    // 4. Update cached corner positions
+    const iTack = this.nodeIndex(0, 0) * 3;
+    const iClew = this.nodeIndex(this.segU, 0) * 3;
+    const iHead = this.nodeIndex(0, this.segV) * 3;
+    this.totals.tackPos = [this.pos[iTack], this.pos[iTack + 1], this.pos[iTack + 2]];
+    this.totals.clewPos = [this.pos[iClew], this.pos[iClew + 1], this.pos[iClew + 2]];
+    this.totals.headPos = [this.pos[iHead], this.pos[iHead + 1], this.pos[iHead + 2]];
+  }
+
+  /**
+   * Computes real 3D aerodynamic forces using Strip-Theory Bound Circulation (Thin-Airfoil Kutta condition)
+   * coupled with local 3D triangle inflation, wind shear, wake shadow, genoa slot backwinding,
+   * and progressive leading-edge luff curl / stall / collapse!
+   */
+  private computeAerodynamicForces(windCtx: WindFieldContext): void {
+    this.force.fill(0);
+    this.normals.fill(0);
+    this.vertexFlowState.fill(0);
+    this.vertexPressure.fill(0);
+    this.vertexShadow.fill(0);
+    this.vertexAoADeg.fill(0);
+
+    const vWeight = new Float32Array(this.nodeCount);
+    let totalDrive = 0;
+    let totalSide = 0;
+    let totalHeelMom = 0;
+    let effAreaSum = 0;
+    let totalArea = 0;
+    let luffArea = 0;
+    let luffEdgeArea = 0;
+    let stallArea = 0;
+    let shadowArea = 0;
+    let backwindArea = 0;
+
+    const wSample = this.windScratch;
+    const activeSide =
+      this.kind === 'genoa' && windCtx.genoaWingOnWing ? windCtx.tackSign : windCtx.leewardSign;
+
+    // 1. Precompute Strip-Theory Chord AoA, Leading-Edge Entry Incidence (for real spinnaker luff curl!),
+    //    and Trailing-Edge Hook per horizontal row iv!
+    const stripAoADeg = new Float32Array(this.rows);
+    const stripLuffEntryAoADeg = new Float32Array(this.rows);
+    const stripOutX = new Float32Array(this.rows);
+    const stripOutZ = new Float32Array(this.rows);
+    const stripLeechHook = new Float32Array(this.rows);
+
+    for (let iv = 0; iv < this.rows; iv++) {
+      const iL = this.nodeIndex(0, iv) * 3;
+      const iT = this.nodeIndex(this.segU, iv) * 3;
+      const lx = this.pos[iL], ly = this.pos[iL + 1], lz = this.pos[iL + 2];
+      const tx = this.pos[iT], ty = this.pos[iT + 1], tz = this.pos[iT + 2];
+
+      const chX = tx - lx;
+      const chZ = tz - lz;
+      const chLen = Math.max(0.15, Math.hypot(chX, chZ));
+      const ux = chX / chLen;
+      const uz = chZ / chLen;
+      const nx = activeSide * uz;
+      const nz = -activeSide * ux;
+      stripOutX[iv] = nx;
+      stripOutZ[iv] = nz;
+
+      sampleLocalWind(
+        windCtx,
+        this.kind,
+        lx + chX * 0.30,
+        (ly + ty) * 0.5,
+        lz + chZ * 0.30,
+        wSample
+      );
+      const spdH = Math.hypot(wSample.vx, wSample.vz) || 1;
+      const vnChord = wSample.vx * nx + wSample.vz * nz;
+      const sinA = clamp(vnChord / spdH, -1, 1);
+      stripAoADeg[iv] = (Math.asin(sinA) * 180) / Math.PI;
+
+      // Measure ACTUAL leading-edge tangent (u=0 -> u=2/segU) vs local wind!
+      // On a spinnaker, when the sheet is eased too far or the boat heads up, the curved luff entry
+      // turns past the apparent wind -> negative entry incidence -> REAL 3D LUFF CURL!
+      const iEntry = this.nodeIndex(Math.min(2, this.segU), iv) * 3;
+      const ex = this.pos[iEntry] - lx;
+      const ez = this.pos[iEntry + 2] - lz;
+      const eLen = Math.max(0.05, Math.hypot(ex, ez));
+      const eNx = (activeSide * ez) / eLen;
+      const eNz = (-activeSide * ex) / eLen;
+      const vnEntry = wSample.vx * eNx + wSample.vz * eNz;
+      stripLuffEntryAoADeg[iv] = (Math.asin(clamp(vnEntry / spdH, -1, 1)) * 180) / Math.PI;
+
+      if (this.segU >= 4) {
+        const iPre = this.nodeIndex(this.segU - 2, iv) * 3;
+        const tailX = tx - this.pos[iPre];
+        const tailZ = tz - this.pos[iPre + 2];
+        const tailLen = Math.max(0.05, Math.hypot(tailX, tailZ));
+        const hookDot = -(tailX * nx + tailZ * nz) / tailLen;
+        stripLeechHook[iv] = clamp(hookDot - 0.16, 0, 1);
+      }
+    }
+
+    const isDownwindDrag = windCtx.absTwaDeg > 122;
+
+    // 2. Integrate aerodynamic pressure & lift/drag forces over every cloth triangle
+    for (let t = 0; t < this.triCount; t++) {
+      const ia = this.indices[t * 3];
+      const ib = this.indices[t * 3 + 1];
+      const ic = this.indices[t * 3 + 2];
+
+      const a3 = ia * 3, b3 = ib * 3, c3 = ic * 3;
+      const ax = this.pos[a3], ay = this.pos[a3 + 1], az = this.pos[a3 + 2];
+      const bx = this.pos[b3], by = this.pos[b3 + 1], bz = this.pos[b3 + 2];
+      const cx = this.pos[c3], cy = this.pos[c3 + 1], cz = this.pos[c3 + 2];
+
+      const abx = bx - ax, aby = by - ay, abz = bz - az;
+      const acx = cx - ax, acy = cy - ay, acz = cz - az;
+
+      let nx = aby * acz - abz * acy;
+      let ny = abz * acx - abx * acz;
+      let nz = abx * acy - aby * acx;
+      const doubleArea = Math.hypot(nx, ny, nz);
+      if (doubleArea < 1e-6) continue;
+      const area = 0.5 * doubleArea;
+      nx /= doubleArea;
+      ny /= doubleArea;
+      nz /= doubleArea;
+
+      const mx = (ax + bx + cx) / 3;
+      const my = (ay + by + cy) / 3;
+      const mz = (az + bz + cz) / 3;
+      const mvx = (this.vel[a3] + this.vel[b3] + this.vel[c3]) / 3;
+      const mvy = (this.vel[a3 + 1] + this.vel[b3 + 1] + this.vel[c3 + 1]) / 3;
+      const mvz = (this.vel[a3 + 2] + this.vel[b3 + 2] + this.vel[c3 + 2]) / 3;
+
+      const iuA = ia % this.cols, iuB = ib % this.cols, iuC = ic % this.cols;
+      const ivA = (ia / this.cols) | 0, ivB = (ib / this.cols) | 0, ivC = (ic / this.cols) | 0;
+      const uMid = (iuA + iuB + iuC) / (3 * this.segU);
+      const vMid = (ivA + ivB + ivC) / (3 * this.segV);
+      const ivRow = clamp(Math.round(vMid * this.segV), 0, this.segV);
+
+      sampleLocalWind(windCtx, this.kind, mx, my, mz, wSample);
+
+      const rvx = wSample.vx - mvx;
+      const rvy = wSample.vy - mvy;
+      const rvz = wSample.vz - mvz;
+      const relSpdSq = rvx * rvx + rvy * rvy + rvz * rvz;
+      const relSpd = Math.sqrt(relSpdSq);
+      if (relSpd < 0.05) continue;
+
+      const sOutX = stripOutX[ivRow];
+      const sOutZ = stripOutZ[ivRow];
+      const alignDot = nx * sOutX + nz * sOutZ;
+      const triSign = alignDot >= 0 ? 1 : -1;
+      const lnx = nx * triSign;
+      const lny = ny * triSign;
+      const lnz = nz * triSign;
+
+      const clothVn = mvx * lnx + mvy * lny + mvz * lnz;
+
+      const chordAoADeg = stripAoADeg[ivRow];
+      const entryAoADeg = stripLuffEntryAoADeg[ivRow];
+      const sinChordA = Math.sin((chordAoADeg * Math.PI) / 180);
+      const q = 0.5 * AIR_DENSITY * relSpdSq;
+
+      let cpPressure: number;
+      let flowState: number; // +1 attached, 0 stalled, -1 luffing/curl, -2 shadow
+
+      // Real Birnbaum / Glauert chordwise pressure distribution:
+      // Stronger forward suction peak on Main & Genoa keeps draft crisp around 38-44%!
+      const airfoilSuction =
+        this.kind === 'spinnaker'
+          ? 0.72 + 0.56 * Math.sin(Math.PI * clamp(uMid, 0.02, 0.98))
+          : 0.42 + 1.05 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), 0.58));
+
+      const luffThresholdDeg = this.kind === 'spinnaker' ? 10 : 3.5;
+      const stallThresholdDeg = this.kind === 'spinnaker' ? 54 : 28;
+
+      // On a spinnaker, real luff curl initiates when EITHER chord AoA is too low OR the curved luff entry
+      // rotates past the apparent wind (entryAoADeg < -12° at u < 0.30)!
+      const isSpinLuffCurling =
+        this.kind === 'spinnaker' &&
+        uMid < 0.32 &&
+        vMid > 0.15 &&
+        vMid < 0.92 &&
+        entryAoADeg < -12 &&
+        windCtx.absTwaDeg < 156;
+
+      if (wSample.shadowFactor > 0.52) {
+        cpPressure = 0.12 * Math.max(0, sinChordA);
+        flowState = -2;
+      } else if (isSpinLuffCurling) {
+        // REAL SPINNAKER LUFF CURL: Negative pressure right at the curved leading edge folds it inward!
+        const curlDeficit = clamp((-12 - entryAoADeg) / 22, 0.18, 1.3);
+        const edgeMask = Math.pow(clamp(1 - uMid / 0.32, 0, 1), 1.25);
+        const ripple = Math.sin(windCtx.timeSec * 10 + vMid * 6) * 0.18;
+        cpPressure = -0.82 * curlDeficit * edgeMask + ripple * curlDeficit;
+        flowState = -1;
+      } else if (chordAoADeg < luffThresholdDeg) {
+        const deficit = clamp((luffThresholdDeg - chordAoADeg) / (this.kind === 'spinnaker' ? 18 : 11), 0, 1.4);
+        const luffEdgeMask = Math.pow(clamp(1 - uMid / 0.42, 0, 1), 1.3);
+        const midFlog = Math.sin(uMid * 9 - windCtx.timeSec * 12 + vMid * 4.5) * 0.42 * deficit;
+
+        if (uMid < 0.38) {
+          cpPressure = -0.95 * deficit * luffEdgeMask + midFlog * 0.4;
+          flowState = -1;
+        } else {
+          cpPressure = Math.max(-0.2, 0.35 * (1 - deficit * 0.75) * airfoilSuction + midFlog);
+          flowState = deficit > 0.65 ? -1 : 1;
+        }
+      } else if (chordAoADeg <= stallThresholdDeg || isDownwindDrag) {
+        const liftFactor = isDownwindDrag
+          ? clamp(0.62 + 0.72 * sinChordA, 0.42, 1.35)
+          : clamp(0.32 + 2.8 * sinChordA, 0.32, 1.42);
+        cpPressure = liftFactor * airfoilSuction;
+        flowState = 1;
+
+        if (uMid > 0.72 && stripLeechHook[ivRow] > 0.25 && !isDownwindDrag) {
+          flowState = 0;
+          cpPressure *= 0.68;
+        }
+      } else {
+        const stallDepth = clamp((chordAoADeg - stallThresholdDeg) / 20, 0, 1);
+        cpPressure = lerp(1.38, 0.92, stallDepth) * (0.65 + 0.45 * uMid);
+        flowState = 0;
+      }
+
+      // Aerodynamic damping force opposes normal cloth velocity (prevents wild numerical bounce)
+      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(2.5, relSpd * 0.65);
+      const normalForceMag = q * area * cpPressure + dampForce;
+
+      // Apply inflation force along local triangle outward normal (gives real 3D curved membrane tension!)
+      // Blended slightly with strip chord normal for crisp airfoil lift stability
+      const dirX = lnx * 0.78 + sOutX * 0.22;
+      const dirY = lny * 0.78;
+      const dirZ = lnz * 0.78 + sOutZ * 0.22;
+
+      const dragTan = 0.032;
+      let fx = dirX * normalForceMag + q * area * dragTan * (rvx / relSpd);
+      let fy = dirY * normalForceMag + q * area * dragTan * (rvy / relSpd);
+      let fz = dirZ * normalForceMag + q * area * dragTan * (rvz / relSpd);
+
+      // Trailing-edge vortex flutter when leech line is slack or stalled
+      if (uMid > 0.80 && (this.leechTapeScale > 1.015 || flowState === 0)) {
+        const flutterAmp =
+          (this.leechTapeScale > 1.015 ? (this.leechTapeScale - 1.015) * 16 : 0.22) *
+          q *
+          area *
+          0.28;
+        const vortex = Math.sin(windCtx.timeSec * 22 + my * 3.8 + uMid * 9);
+        fx += sOutX * flutterAmp * vortex;
+        fz += sOutZ * flutterAmp * vortex;
+      }
+
+      const f3x = fx / 3, f3y = fy / 3, f3z = fz / 3;
+      this.force[a3] += f3x; this.force[a3 + 1] += f3y; this.force[a3 + 2] += f3z;
+      this.force[b3] += f3x; this.force[b3 + 1] += f3y; this.force[b3 + 2] += f3z;
+      this.force[c3] += f3x; this.force[c3 + 1] += f3y; this.force[c3 + 2] += f3z;
+
+      this.normals[a3] += lnx * area; this.normals[a3 + 1] += lny * area; this.normals[a3 + 2] += lnz * area;
+      this.normals[b3] += lnx * area; this.normals[b3 + 1] += lny * area; this.normals[b3 + 2] += lnz * area;
+      this.normals[c3] += lnx * area; this.normals[c3 + 1] += lny * area; this.normals[c3 + 2] += lnz * area;
+
+      const pressureNorm = clamp(cpPressure / 1.4, -1, 1);
+      for (const idx of [ia, ib, ic]) {
+        this.vertexFlowState[idx] += flowState * area;
+        this.vertexPressure[idx] += pressureNorm * area;
+        this.vertexShadow[idx] += wSample.shadowFactor * area;
+        this.vertexAoADeg[idx] += chordAoADeg * area;
+        vWeight[idx] += area;
+      }
+
+      totalDrive += -fz;
+      totalSide += fx;
+      totalHeelMom += Math.max(0.5, my) * fx;
+      totalArea += area;
+
+      const triEff = flowState === 1 ? 1.0 : flowState === 0 ? 0.52 : flowState === -2 ? 0.18 : 0.14;
+      effAreaSum += triEff * area;
+      if (uMid < 0.32) {
+        luffEdgeArea += area;
+        if (flowState === -1) luffArea += area;
+        if (wSample.backwindFactor > 0.30 && chordAoADeg < 8) backwindArea += area;
+      }
+      if (flowState === 0) stallArea += area;
+      if (wSample.shadowFactor > 0.40) shadowArea += area;
+    }
+
+    for (let i = 0; i < this.nodeCount; i++) {
+      const w = vWeight[i];
+      if (w > 1e-6) {
+        this.vertexFlowState[i] /= w;
+        this.vertexPressure[i] /= w;
+        this.vertexShadow[i] /= w;
+        this.vertexAoADeg[i] /= w;
+      }
+      const i3 = i * 3;
+      const nLen = Math.hypot(this.normals[i3], this.normals[i3 + 1], this.normals[i3 + 2]);
+      if (nLen > 1e-6) {
+        this.normals[i3] /= nLen;
+        this.normals[i3 + 1] /= nLen;
+        this.normals[i3 + 2] /= nLen;
+      }
+    }
+
+    const safeArea = Math.max(0.1, totalArea);
+    this.totals.driveForceN = totalDrive;
+    this.totals.sideForceN = totalSide;
+    this.totals.heelMomentNm = totalHeelMom;
+    this.totals.avgEfficiency = clamp(effAreaSum / safeArea, 0.05, 1.0);
+    this.totals.luffingFrac = luffEdgeArea > 0.05 ? clamp(luffArea / luffEdgeArea, 0, 1) : 0;
+    this.totals.stallFrac = clamp(stallArea / safeArea, 0, 1);
+    this.totals.shadowFrac = clamp(shadowArea / safeArea, 0, 1);
+    this.totals.backwindFrac = luffEdgeArea > 0.05 ? clamp(backwindArea / luffEdgeArea, 0, 1) : 0;
+  }
+
+  /**
+   * VSPARS-style live geometric scan of ACTUAL simulated horizontal draft stripes!
+   * Measures real draft depth %, draft position %, chord angle (twist), and 2D camber polyline.
+   */
+  scanHorizontalProfiles(heights = [0.26, 0.52, 0.76], leewardSign: number): SailSliceProfile[] {
+    const profiles: SailSliceProfile[] = [];
+    for (const vFrac of heights) {
+      const iv = clamp(Math.round(vFrac * this.segV), 0, this.segV);
+      const iLuff = this.nodeIndex(0, iv) * 3;
+      const iLeech = this.nodeIndex(this.segU, iv) * 3;
+      const lx = this.pos[iLuff], lz = this.pos[iLuff + 2];
+      const tx = this.pos[iLeech], tz = this.pos[iLeech + 2];
+
+      const chX = tx - lx;
+      const chZ = tz - lz;
+      const chordLen = Math.max(0.15, Math.hypot(chX, chZ));
+      const ux = chX / chordLen;
+      const uz = chZ / chordLen;
+      // Outward/leeward perpendicular unit vector
+      const nx = leewardSign * uz;
+      const nz = -leewardSign * ux;
+
+      let maxCamber = 0;
+      let maxDraftU = 0.40;
+      const points: [number, number][] = [];
+
+      for (let iu = 0; iu <= this.segU; iu++) {
+        const i3 = this.nodeIndex(iu, iv) * 3;
+        const rx = this.pos[i3] - lx;
+        const rz = this.pos[i3 + 2] - lz;
+        const projU = clamp((rx * ux + rz * uz) / chordLen, 0, 1);
+        const camber = (rx * nx + rz * nz) / chordLen;
+        points.push([projU, camber]);
+        if (camber > maxCamber) {
+          maxCamber = camber;
+          maxDraftU = projU;
+        }
+      }
+
+      const chordAngleDeg = Math.abs((Math.atan2(chX, chZ) * 180) / Math.PI);
+      profiles.push({
+        heightFrac: vFrac,
+        depthPct: clamp(maxCamber * 100, 0, 48),
+        draftPosPct: clamp(maxDraftU * 100, 10, 85),
+        chordAngleDeg,
+        points,
+      });
+    }
+    return profiles;
+  }
+
+  /**
+   * Sample interpolated flow state (+1 attached, 0 stalled, -1 luffing, -2 shadow) at (u, v).
+   */
+  sampleFlowState(u: number, v: number): number {
+    const iu = clamp(Math.round(u * this.segU), 0, this.segU);
+    const iv = clamp(Math.round(v * this.segV), 0, this.segV);
+    return this.vertexFlowState[this.nodeIndex(iu, iv)];
+  }
+}

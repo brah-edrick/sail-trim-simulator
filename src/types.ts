@@ -238,6 +238,7 @@ export interface VisualToggles {
   stripes: boolean;
   telltales: boolean;
   lines: boolean;
+  pressure: boolean;
   flow: boolean;
   compass: boolean;
 }

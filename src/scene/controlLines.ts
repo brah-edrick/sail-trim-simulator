@@ -1,11 +1,18 @@
 import * as THREE from 'three';
-import { BOAT_DIMS, clampMainVertexToRig, getForestayPoint, getMainClewT, getMastPoint } from '../physics';
+import { BOAT_DIMS, getForestayPoint, getMainClewT, getMastPoint } from '../physics';
 import { AppState, CONTROL_METADATA, ControlLineId, PhysicsOutput } from '../types';
 import { BoatSceneHandle, createUniformTube, updateTubeGeometry } from './boat';
+import { MAIN_SIM_U, MAIN_SIM_V, SailPhysicsEngine } from '../engine/sailEngine';
 
 export interface ControlLinesHandle {
   group: THREE.Group;
-  update: (state: AppState, phys: PhysicsOutput, boat: BoatSceneHandle, timeSec: number) => void;
+  update: (
+    state: AppState,
+    phys: PhysicsOutput,
+    engine: SailPhysicsEngine,
+    boat: BoatSceneHandle,
+    timeSec: number
+  ) => void;
 }
 
 interface LineVisual {
@@ -201,7 +208,13 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     }
   };
 
-  const update = (state: AppState, phys: PhysicsOutput, boat: BoatSceneHandle, timeSec: number) => {
+  const update = (
+    state: AppState,
+    phys: PhysicsOutput,
+    engine: SailPhysicsEngine,
+    boat: BoatSceneHandle,
+    timeSec: number
+  ) => {
     const showNormalLines = state.toggles.lines;
     const hl = state.highlightedLine;
     group.visible = showNormalLines || hl !== null;
@@ -282,23 +295,16 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
       [boomVangPt.x, boomVangPt.y - 0.08, boomVangPt.z],
     ]);
 
-    // Leech line (along mainsail leech curve!)
-    const baseFootHoriz = Math.hypot(clewPos.x - gooseneck.x, clewPos.z - gooseneck.z);
-    const boomRise = clewPos.y - gooseneck.y;
+    // Leech line traces the ACTUAL simulated trailing-edge cloth vertices of the mainsail!
     const leechPts: [number, number, number][] = [];
     for (let i = 0; i < 8; i++) {
-      const v = i / 7;
-      const pLuff = getMastPoint(
-        rig,
-        BOAT_DIMS.gooseneckT + v * (reefedMainMaxT - BOAT_DIMS.gooseneckT)
-      );
-      const chord = baseFootHoriz * (1 - 0.84 * Math.pow(v, 1.32)) + 0.56 * phys.main.roachScale * Math.sin(Math.PI * Math.pow(v, 0.78));
-      const localYaw = phys.main.boomAngleRad + lee * phys.main.twistRad * Math.pow(v, 1.15);
-      const hookX = -lee * phys.main.leechHook * chord * Math.sin(Math.PI * v);
-      const rawX = pLuff[0] + Math.sin(localYaw) * chord + hookX;
-      const rawY = pLuff[1] + 0.08 * (1 - v) + boomRise * (1 - v);
-      const rawZ = pLuff[2] + Math.cos(localYaw) * chord;
-      leechPts.push(clampMainVertexToRig(rig, rawX, rawY, rawZ, pLuff[2], lee, 1.0));
+      const iv = Math.round((i / 7) * MAIN_SIM_V);
+      const idx3 = engine.mainSim.nodeIndex(MAIN_SIM_U, iv) * 3;
+      leechPts.push([
+        engine.mainSim.pos[idx3],
+        engine.mainSim.pos[idx3 + 1],
+        engine.mainSim.pos[idx3 + 2],
+      ]);
     }
     emit('leechLine', mainOn, leechPts);
 
@@ -325,8 +331,10 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     const jibCunnPt = getForestayPoint(rig, 0.07, lee);
     const forestayTop = getMastPoint(rig, rig.forestayMastT);
 
+    // Genoa sheet attaches directly to the REAL simulated cloth clew!
+    const liveGenoaClew = phys.genoa.furlAmount < 0.95 ? engine.telemetry.genoaClew : phys.genoa.clewLocal;
     emit('jibSheet', genoaOn, [
-      phys.genoa.clewLocal,
+      liveGenoaClew,
       phys.genoa.leadPointLocal,
       phys.genoa.carLocal,
       winchPos,
@@ -392,8 +400,13 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     const spinSternWind: [number, number, number] = [wind * BOAT_DIMS.sternBlockX, BOAT_DIMS.sternBlockY + 0.05, BOAT_DIMS.sternBlockZ];
     const spinHoistPt = getMastPoint(rig, rig.spinHalyardMastT);
 
+    // Spinnaker lines attach directly to REAL simulated cloth head, tack, and clew!
+    const liveSpinClew = engine.telemetry.spinClew;
+    const liveSpinTack = engine.telemetry.spinTack;
+    const liveSpinHead = engine.telemetry.spinHead;
+
     emit('spinSheet', spinOn, [
-      phys.spinnaker.clewLocal,
+      liveSpinClew,
       phys.spinnaker.sheetLeadLocal,
       spinSternLee,
       spinWinchLee,
@@ -409,27 +422,27 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     emit('spinTackLine', spinOn && hasTackLine, [
       [0, BOAT_DIMS.forestayDeckY + 0.05, BOAT_DIMS.forestayDeckZ + 0.65],
       phys.spinnaker.tackAnchorLocal,
-      phys.spinnaker.tackLocal,
+      liveSpinTack,
     ]);
 
     emit('spinHalyard', spinOn, [
       [mastBase[0], mastBase[1] + 0.2, mastBase[2] - 0.12],
       [spinHoistPt[0], spinHoistPt[1], spinHoistPt[2] - 0.14],
-      phys.spinnaker.headLocal,
-      [phys.spinnaker.headLocal[0], phys.spinnaker.headLocal[1] - 0.1, phys.spinnaker.headLocal[2]],
+      liveSpinHead,
+      [liveSpinHead[0], liveSpinHead[1] - 0.1, liveSpinHead[2]],
     ]);
 
     // Snuffer Sock Control Line (foredeck -> mouth bell -> top block -> foredeck!)
     const sV = phys.spinnaker.sockBottomV;
     const mouthApprox: [number, number, number] = [
-      phys.spinnaker.tackLocal[0] + (phys.spinnaker.headLocal[0] - phys.spinnaker.tackLocal[0]) * sV,
-      phys.spinnaker.tackLocal[1] + (phys.spinnaker.headLocal[1] - phys.spinnaker.tackLocal[1]) * sV,
-      phys.spinnaker.tackLocal[2] + (phys.spinnaker.headLocal[2] - phys.spinnaker.tackLocal[2]) * sV - 0.3,
+      liveSpinTack[0] + (liveSpinHead[0] - liveSpinTack[0]) * sV,
+      liveSpinTack[1] + (liveSpinHead[1] - liveSpinTack[1]) * sV,
+      liveSpinTack[2] + (liveSpinHead[2] - liveSpinTack[2]) * sV - 0.35,
     ];
     emit('spinSnuffer', spinOn, [
       [0, BOAT_DIMS.forestayDeckY + 0.1, BOAT_DIMS.forestayDeckZ + 0.9],
       mouthApprox,
-      phys.spinnaker.headLocal,
+      liveSpinHead,
       [0.18, BOAT_DIMS.forestayDeckY + 0.1, BOAT_DIMS.forestayDeckZ + 1.3],
     ]);
 

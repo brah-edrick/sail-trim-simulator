@@ -1,6 +1,7 @@
 import './styles.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { SailPhysicsEngine } from './engine/sailEngine';
 import { createInitialState, degToRad, radToDeg, solvePhysics, wrapAngleRad } from './physics';
 import { createBoatScene } from './scene/boat';
 import { createControlLinesVisualizer } from './scene/controlLines';
@@ -33,9 +34,10 @@ controls.maxPolarAngle = Math.PI * 0.495;
 controls.minDistance = 4.5;
 controls.maxDistance = 48;
 
-// Build modular 3D subsystems
+// Build modular 3D subsystems + real-time XPBD Sail Cloth & Wind Engine
 const env = createEnvironment(scene);
 const boat = createBoatScene();
+const sailEngine = new SailPhysicsEngine();
 const sails = createSailsScene();
 const controlLines = createControlLinesVisualizer();
 const telltales = createTelltalesAndFlow();
@@ -210,18 +212,23 @@ function animate() {
   // 1. Advance Tack/Gybe animation if active
   stepManeuver(dt);
 
-  // 2. Solve physics & sail shapes
+  // 2. Solve rig kinematics & baseline wind/polar state
   const phys = solvePhysics(state, elapsed);
 
-  // 3. Apply boat world heading & update all 3D visualizers
+  // 3. Apply boat world heading & update rigid hull/rig/boom BEFORE cloth physics so pins match exact spar positions!
   boat.root.rotation.y = state.boatHeadingRad;
   boat.update(phys);
-  sails.update(state, phys, boat, elapsed);
-  controlLines.update(state, phys, boat, elapsed);
-  telltales.update(state, phys, sails, elapsed);
+
+  // 4. Step real-time XPBD anisotropic cloth + 3D aerodynamic pressure engine!
+  const liveTelemetry = sailEngine.step(dt, state, phys, boat, elapsed);
+
+  // 5. Sync 3D sail meshes, control lines (to real simulated cloth corners!), physics telltales, and ocean/wind ring
+  sails.update(state, phys, sailEngine, boat);
+  controlLines.update(state, phys, sailEngine, boat, elapsed);
+  telltales.update(state, phys, liveTelemetry, sails, elapsed);
   env.update(state, phys, dt, elapsed);
 
-  // 4. Smooth camera preset transitions
+  // 6. Smooth camera preset transitions
   if (camTransition.active) {
     camera.position.lerp(camTransition.pos, Math.min(1, dt * 5.2));
     controls.target.lerp(camTransition.lookAt, Math.min(1, dt * 5.2));
@@ -234,8 +241,8 @@ function animate() {
   }
   controls.update();
 
-  // 5. Sync HUD telemetry
-  ui.syncTelemetry(phys);
+  // 7. Sync HUD telemetry + live VSPARS draft scan
+  ui.syncTelemetry(phys, liveTelemetry);
 
   renderer.render(scene, camera);
 }

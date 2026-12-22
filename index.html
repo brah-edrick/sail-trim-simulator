@@ -54,6 +54,23 @@
 
         <div id="diagnostics-list" class="diagnostics-list"></div>
 
+        <!-- Live VSPARS-style real-time cloth cross-section scan -->
+        <div id="vspars-panel" class="vspars-panel">
+          <div class="vspars-header">
+            <span class="vspars-title">LIVE DRAFT SCAN</span>
+            <span id="vspars-sail-name" class="vspars-sail-name">Mainsail</span>
+          </div>
+          <svg id="vspars-svg" class="vspars-svg" viewBox="0 0 240 68" preserveAspectRatio="none"></svg>
+          <div id="vspars-readout" class="vspars-readout"></div>
+        </div>
+
+        <div id="pressure-legend" class="pressure-legend hidden">
+          <span class="leg-chip"><i style="background:#34d399"></i>Lift</span>
+          <span class="leg-chip"><i style="background:#f59e0b"></i>Stall</span>
+          <span class="leg-chip"><i style="background:#a855f7"></i>Luff/Curl</span>
+          <span class="leg-chip"><i style="background:#64748b"></i>Shadow</span>
+        </div>
+
         <div id="active-line-callout" class="active-line-callout hidden">
           <div class="callout-title" id="callout-title">Mainsheet</div>
           <div class="callout-desc" id="callout-desc">Controls boom angle and leech twist.</div>
@@ -76,6 +93,7 @@
           <button class="chip-btn toggle active" data-toggle="stripes">Draft Stripes</button>
           <button class="chip-btn toggle active" data-toggle="telltales">Telltales</button>
           <button class="chip-btn toggle active" data-toggle="lines">Control Lines</button>
+          <button class="chip-btn toggle" data-toggle="pressure">Flow Map</button>
           <button class="chip-btn toggle" data-toggle="flow">Airflow</button>
           <button class="chip-btn toggle active" data-toggle="compass">Wind Ring</button>
         </div>

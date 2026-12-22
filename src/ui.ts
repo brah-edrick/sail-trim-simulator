@@ -1,3 +1,5 @@
+import { LiveSailTelemetry } from './engine/sailEngine';
+import { SailSliceProfile } from './engine/clothSolver';
 import { computeIdealTrim, degToRad, radToDeg } from './physics';
 import {
   ASYM_CUTS,
@@ -25,7 +27,7 @@ export interface UIActions {
 
 export interface UIController {
   rebuildControls: () => void;
-  syncTelemetry: (phys: PhysicsOutput) => void;
+  syncTelemetry: (phys: PhysicsOutput, live: LiveSailTelemetry) => void;
   syncSlidersFromState: () => void;
 }
 
@@ -39,6 +41,10 @@ export function initUI(state: AppState, actions: UIActions): UIController {
   const valHeel = document.getElementById('val-heel')!;
   const valEff = document.getElementById('val-eff')!;
   const diagnosticsList = document.getElementById('diagnostics-list')!;
+  const vsparsSailName = document.getElementById('vspars-sail-name')!;
+  const vsparsSvg = document.getElementById('vspars-svg')!;
+  const vsparsReadout = document.getElementById('vspars-readout')!;
+  const pressureLegend = document.getElementById('pressure-legend')!;
   const calloutBox = document.getElementById('active-line-callout')!;
   const calloutTitle = document.getElementById('callout-title')!;
   const calloutDesc = document.getElementById('callout-desc')!;
@@ -636,8 +642,57 @@ export function initUI(state: AppState, actions: UIActions): UIController {
   }
 
   let lastDiagHash = '';
+  let lastScanFrame = 0;
 
-  function syncTelemetry(phys: PhysicsOutput) {
+  function renderVsparsScan(name: string, profiles: SailSliceProfile[]) {
+    vsparsSailName.textContent = name;
+    if (profiles.length === 0) {
+      vsparsSvg.innerHTML = '';
+      vsparsReadout.textContent = 'Sail stowed';
+      return;
+    }
+
+    const w = 240;
+    const h = 68;
+    const padX = 12;
+    const baseY = 56;
+    const maxCamDisplay = 0.36; // 36% camber spans full chart height
+    const colors = ['#38bdf8', '#34d399', '#f59e0b']; // Lower, Mid, Upper
+
+    // Reference chord line & 40%/50% draft gridlines
+    const x40 = padX + 0.40 * (w - padX * 2);
+    const x50 = padX + 0.50 * (w - padX * 2);
+    let svg = `
+      <line x1="${padX}" y1="${baseY}" x2="${w - padX}" y2="${baseY}" stroke="rgba(148,163,184,0.35)" stroke-width="1"/>
+      <line x1="${x40.toFixed(1)}" y1="6" x2="${x40.toFixed(1)}" y2="${baseY}" stroke="rgba(56,189,248,0.28)" stroke-dasharray="2 2" stroke-width="1"/>
+      <line x1="${x50.toFixed(1)}" y1="6" x2="${x50.toFixed(1)}" y2="${baseY}" stroke="rgba(245,158,11,0.25)" stroke-dasharray="2 2" stroke-width="1"/>
+    `;
+
+    profiles.forEach((prof, idx) => {
+      const pts = prof.points
+        .map(([u, cam]) => {
+          const px = padX + u * (w - padX * 2);
+          const py = baseY - (cam / maxCamDisplay) * (baseY - 8);
+          return `${px.toFixed(1)},${Math.max(4, Math.min(h - 3, py)).toFixed(1)}`;
+        })
+        .join(' ');
+      svg += `<polyline points="${pts}" fill="none" stroke="${colors[idx % colors.length]}" stroke-width="${idx === 1 ? 2.2 : 1.5}" stroke-linecap="round" stroke-linejoin="round" opacity="${idx === 1 ? 0.98 : 0.72}"/>`;
+    });
+
+    vsparsSvg.innerHTML = svg;
+    const mid = profiles[1] ?? profiles[0];
+    const twistMeasured =
+      profiles.length >= 3
+        ? Math.max(0, profiles[2].chordAngleDeg - profiles[0].chordAngleDeg)
+        : 0;
+    vsparsReadout.innerHTML = `
+      <span>Mid Depth <b>${mid.depthPct.toFixed(1)}%</b></span>
+      <span>Draft <b>${mid.draftPosPct.toFixed(0)}%</b></span>
+      <span>Twist <b>${twistMeasured.toFixed(0)}°</b></span>
+    `;
+  }
+
+  function syncTelemetry(phys: PhysicsOutput, live: LiveSailTelemetry) {
     // Tack badge
     const isStbd = phys.tackSign === 1;
     tackBadge.textContent = isStbd ? 'STBD TACK' : 'PORT TACK';
@@ -649,9 +704,30 @@ export function initUI(state: AppState, actions: UIActions): UIController {
     valBsp.textContent = `${phys.boatSpeedKnots.toFixed(1)} kt`;
     valHeel.textContent = `${Math.round(Math.abs(radToDeg(phys.heelRad)))}°`;
 
-    const effPct = Math.round(phys.totalEfficiency * 100);
+    // Blend real cloth aerodynamic efficiency with tactical trim efficiency
+    const effPct = Math.round(((phys.totalEfficiency + live.aeroEfficiency) * 0.5) * 100);
     valEff.textContent = `${effPct}%`;
-    valEff.className = `metric-value ${effPct >= 82 ? 'good' : effPct >= 60 ? 'warn' : 'alert'}`;
+    valEff.className = `metric-value ${effPct >= 80 ? 'good' : effPct >= 58 ? 'warn' : 'alert'}`;
+
+    pressureLegend.classList.toggle('hidden', !state.toggles.pressure);
+
+    // Update live VSPARS draft scan (~12 Hz for crisp smoothness without DOM churn)
+    lastScanFrame++;
+    if (lastScanFrame % 5 === 0) {
+      const hl = state.highlightedLine;
+      const hlGroup = hl ? CONTROL_METADATA[hl].group : null;
+      if ((hlGroup === 'spinnaker' || (!phys.main.active && phys.spinnaker.active)) && live.spinProfiles.length) {
+        renderVsparsScan(`${phys.spinnaker.cutId} Kite`, live.spinProfiles);
+      } else if ((hlGroup === 'genoa' || (!phys.main.active && phys.genoa.active)) && live.genoaProfiles.length) {
+        renderVsparsScan('Genoa', live.genoaProfiles);
+      } else if (live.mainProfiles.length) {
+        renderVsparsScan('Mainsail', live.mainProfiles);
+      } else if (live.genoaProfiles.length) {
+        renderVsparsScan('Genoa', live.genoaProfiles);
+      } else if (live.spinProfiles.length) {
+        renderVsparsScan(`${phys.spinnaker.cutId} Kite`, live.spinProfiles);
+      }
+    }
 
     if (state.maneuver.active) {
       maneuverStatus.textContent = state.maneuver.type === 'tack' ? 'Tacking...' : 'Gybing...';
@@ -662,11 +738,51 @@ export function initUI(state: AppState, actions: UIActions): UIController {
       updatePosActiveStates();
     }
 
-    // Only rebuild diagnostics DOM when text changes
-    const diagHash = phys.diagnostics.map((d) => `${d.sail}|${d.status}|${d.summary}|${d.metrics}`).join(';;');
+    // Enrich diagnostics with REAL measured cloth draft/twist/backwind/shadow!
+    const enhancedDiags = phys.diagnostics.map((d) => {
+      if (d.sail === 'Mainsail' && live.mainProfiles.length >= 3) {
+        const mid = live.mainProfiles[1];
+        const tw = Math.max(0, live.mainProfiles[2].chordAngleDeg - live.mainProfiles[0].chordAngleDeg);
+        const reefTag = phys.main.reefLevel > 0 ? `Reef ${phys.main.reefLevel} • ` : '';
+        const summary =
+          live.mainTotals.backwindFrac > 0.35
+            ? 'Luff backwinded by tight genoa slot — ease genoa or inhauler'
+            : d.summary;
+        const status = live.mainTotals.backwindFrac > 0.35 ? 'warning' : d.status;
+        return {
+          ...d,
+          status,
+          summary,
+          metrics: `${reefTag}Depth ${mid.depthPct.toFixed(1)}% @ ${mid.draftPosPct.toFixed(0)}% • Twist ${tw.toFixed(0)}°`,
+        };
+      }
+      if (d.sail === 'Genoa' && live.genoaProfiles.length >= 3) {
+        const mid = live.genoaProfiles[1];
+        const tw = Math.max(0, live.genoaProfiles[2].chordAngleDeg - live.genoaProfiles[0].chordAngleDeg);
+        const furlTag = phys.genoa.furlAmount > 0.02 ? `Furled ${Math.round(phys.genoa.furlAmount * 100)}% • ` : '';
+        return {
+          ...d,
+          metrics: `${furlTag}Depth ${mid.depthPct.toFixed(1)}% @ ${mid.draftPosPct.toFixed(0)}% • Twist ${tw.toFixed(0)}°`,
+        };
+      }
+      if (d.sail === 'Spinnaker' && live.spinProfiles.length >= 2) {
+        const mid = live.spinProfiles[1];
+        const shadowPct = Math.round(live.spinTotals.shadowFrac * 100);
+        const curlPct = Math.round(live.spinTotals.luffingFrac * 100);
+        const hoistLabel = phys.rig.kiteHoist === 'fractional' ? 'Frac' : 'MH';
+        const sockTag = phys.spinnaker.snufferSock > 0.04 ? ` • Sock ${Math.round(phys.spinnaker.snufferSock * 100)}%` : '';
+        return {
+          ...d,
+          metrics: `${phys.spinnaker.cutId} (${hoistLabel}) • Camber ${mid.depthPct.toFixed(0)}% • Curl ${curlPct}%${shadowPct > 25 ? ` • Shadow ${shadowPct}%` : ''}${sockTag}`,
+        };
+      }
+      return d;
+    });
+
+    const diagHash = enhancedDiags.map((d) => `${d.sail}|${d.status}|${d.summary}|${d.metrics}`).join(';;');
     if (diagHash !== lastDiagHash) {
       lastDiagHash = diagHash;
-      diagnosticsList.innerHTML = phys.diagnostics
+      diagnosticsList.innerHTML = enhancedDiags
         .map(
           (d) => `
         <div class="diag-item ${d.status}">

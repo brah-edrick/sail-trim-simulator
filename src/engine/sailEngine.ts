@@ -1,0 +1,845 @@
+import {
+  BOAT_DIMS,
+  clamp,
+  clampMainVertexToRig,
+  clampSpinVertexOutOfForetriangle,
+  getForestayPoint,
+  getMainClewT,
+  getMastPoint,
+  lerp,
+} from '../physics';
+import {
+  ASYM_CUTS,
+  AppState,
+  KiteCutSpec,
+  PhysicsOutput,
+  RigState,
+  SYM_CUTS,
+} from '../types';
+import { BoatSceneHandle } from '../scene/boat';
+import {
+  ClothAeroTotals,
+  PinConstraint,
+  RopeTether,
+  SailClothSim,
+  SailSliceProfile,
+} from './clothSolver';
+import { buildWindFieldContext } from './windField';
+
+export interface LiveSailTelemetry {
+  mainProfiles: SailSliceProfile[];
+  genoaProfiles: SailSliceProfile[];
+  spinProfiles: SailSliceProfile[];
+  mainTotals: ClothAeroTotals;
+  genoaTotals: ClothAeroTotals;
+  spinTotals: ClothAeroTotals;
+  /** Real simulated corner coordinates so 3D control lines attach directly to the cloth! */
+  mainHead: [number, number, number];
+  mainClew: [number, number, number];
+  genoaHead: [number, number, number];
+  genoaClew: [number, number, number];
+  spinHead: [number, number, number];
+  spinTack: [number, number, number];
+  spinClew: [number, number, number];
+  /** Physics-derived telltale states (+1 attached, 0 stalled, -1 luffing) */
+  mainLeechTelltales: number[];
+  genoaWindTelltales: number[];
+  genoaLeeTelltales: number[];
+  genoaLeechTelltales: number[];
+  spinLuffTelltales: number[];
+  spinLeechTelltales: number[];
+  /** Physics-derived real boat speed & heel feedback */
+  aeroEfficiency: number;
+  aeroHeelDeg: number;
+}
+
+export const MAIN_SIM_U = 16;
+export const MAIN_SIM_V = 22;
+export const GENOA_SIM_U = 14;
+export const GENOA_SIM_V = 20;
+export const SPIN_SIM_U = 18;
+export const SPIN_SIM_V = 20;
+
+function evalAirfoil(u: number, draftPos: number): number {
+  const x = clamp(u, 0, 1);
+  const p = clamp(draftPos, 0.25, 0.65);
+  if (x <= 0 || x >= 1) return 0;
+  return x < p ? Math.sin(((x / p) * Math.PI) / 2) : Math.cos((((x - p) / (1 - p)) * Math.PI) / 2);
+}
+
+/**
+ * Coordinates the 3 coupled XPBD cloth simulators (Mainsail, Genoa, Spinnaker),
+ * real 3D rope tethers, rig/foretriangle collisions, and live aerodynamic force integration.
+ */
+export class SailPhysicsEngine {
+  readonly mainSim: SailClothSim;
+  readonly genoaSim: SailClothSim;
+  readonly spinSim: SailClothSim;
+
+  private lastMainCutKey = '';
+  private lastGenoaCutKey = '';
+  private lastSpinCutKey = '';
+  private lastTackSign: 1 | -1 = 1;
+
+  // Dynamic boom pitch responds organically to mainsheet/vang vs cloth upward lift
+  private smoothedBoomLift = 0;
+
+  readonly telemetry: LiveSailTelemetry;
+
+  constructor() {
+    // 1. Mainsail: Dacron/laminate with 4 stiff horizontal battens (2 full upper, 2 partial lower)
+    this.mainSim = new SailClothSim({
+      kind: 'main',
+      segU: MAIN_SIM_U,
+      segV: MAIN_SIM_V,
+      arealDensityKgM2: 0.28,
+      warpCompliance: 0.00012,
+      weftCompliance: 0.00010,
+      shearCompliance: 0.0014,
+      bendCompliance: 0.0040,
+      battenRows: [5, 10, 15, 19],
+      battenStartU: [0.42, 0.36, 0.0, 0.0],
+      battenCompliance: 0.00010,
+      leechEdgeCompliance: 0.00012,
+    });
+
+    // 2. Genoa: Crisp laminate/Dacron overlapping headsail
+    this.genoaSim = new SailClothSim({
+      kind: 'genoa',
+      segU: GENOA_SIM_U,
+      segV: GENOA_SIM_V,
+      arealDensityKgM2: 0.24,
+      warpCompliance: 0.00014,
+      weftCompliance: 0.00012,
+      shearCompliance: 0.0015,
+      bendCompliance: 0.0055,
+      leechEdgeCompliance: 0.00014,
+    });
+
+    // 3. Spinnaker: Lightweight supple 0.75oz ripstop nylon (soft bending -> crisp real curl & folds!)
+    this.spinSim = new SailClothSim({
+      kind: 'spinnaker',
+      segU: SPIN_SIM_U,
+      segV: SPIN_SIM_V,
+      arealDensityKgM2: 0.075,
+      warpCompliance: 0.00035,
+      weftCompliance: 0.00035,
+      shearCompliance: 0.0042,
+      bendCompliance: 0.065,
+      leechEdgeCompliance: 0.00032,
+    });
+
+    this.telemetry = {
+      mainProfiles: [],
+      genoaProfiles: [],
+      spinProfiles: [],
+      mainTotals: this.mainSim.totals,
+      genoaTotals: this.genoaSim.totals,
+      spinTotals: this.spinSim.totals,
+      mainHead: [0, 14, -0.7],
+      mainClew: [0, 2.3, 3.7],
+      genoaHead: [0, 12, -0.7],
+      genoaClew: [-1.5, 2.1, -0.5],
+      spinHead: [0, 14, -0.7],
+      spinTack: [0, 1.5, -7.4],
+      spinClew: [-2.5, 2.5, -2.0],
+      mainLeechTelltales: [1, 1, 1, 1],
+      genoaWindTelltales: [1, 1, 1],
+      genoaLeeTelltales: [1, 1, 1],
+      genoaLeechTelltales: [1, 1, 1],
+      spinLuffTelltales: [1, 1, 1],
+      spinLeechTelltales: [1, 1, 1],
+      aeroEfficiency: 0.9,
+      aeroHeelDeg: 14,
+    };
+  }
+
+  /**
+   * Step all active cloth membranes and update live telemetry.
+   */
+  step(
+    dt: number,
+    state: AppState,
+    phys: PhysicsOutput,
+    boat: BoatSceneHandle,
+    timeSec: number
+  ): LiveSailTelemetry {
+    const tackChanged = phys.tackSign !== this.lastTackSign && !state.maneuver.active;
+    this.lastTackSign = phys.tackSign;
+
+    // Build shared 3D local wind field (includes height shear, mainsail wake shadow, & genoa slot!)
+    const mainMaxT =
+      BOAT_DIMS.gooseneckT + (0.985 - BOAT_DIMS.gooseneckT) * phys.main.hoistScale;
+    const mainTopPt = getMastPoint(phys.rig, mainMaxT);
+    const windCtx = buildWindFieldContext({
+      twsKnots: state.twsKnots,
+      signedTwaDeg: state.signedTwaDeg,
+      boatSpeedKnots: phys.boatSpeedKnots,
+      timeSec,
+      mainActive: phys.main.active,
+      mainBoomAngleRad: phys.main.boomAngleRad,
+      mainTopY: mainTopPt[1],
+      mainChordLen: BOAT_DIMS.boomLength * phys.main.footScale,
+      genoaActive: phys.genoa.active,
+      genoaFurlScale: phys.genoa.furlScale,
+      genoaWingOnWing: phys.genoa.wingOnWingActive,
+      genoaClewLocal: phys.genoa.active ? this.telemetry.genoaClew : phys.genoa.clewLocal,
+      genoaSheet: state.genoa.jibSheet,
+      genoaInhauler: state.genoa.useInhauler ? state.genoa.inhauler : 0,
+    });
+
+    // --- 1. MAINSAIL CLOTH SIMULATION ---
+    if (phys.main.active) {
+      this.stepMainsail(dt, state, phys, boat, windCtx, tackChanged);
+    }
+
+    // --- 2. GENOA CLOTH SIMULATION ---
+    if (phys.genoa.active && phys.genoa.furlAmount < 0.96) {
+      this.stepGenoa(dt, state, phys, windCtx, tackChanged);
+    } else {
+      this.telemetry.genoaClew = phys.genoa.clewLocal;
+      this.telemetry.genoaProfiles = [];
+    }
+
+    // --- 3. SPINNAKER CLOTH SIMULATION ---
+    if (phys.spinnaker.active) {
+      this.stepSpinnaker(dt, state, phys, windCtx, tackChanged);
+    } else {
+      this.telemetry.spinProfiles = [];
+    }
+
+    // --- 4. AGGREGATE REAL PHYSICS TELEMETRY & TELLTALES ---
+    this.updateTelemetryAndTelltales(phys);
+    return this.telemetry;
+  }
+
+  private stepMainsail(
+    dt: number,
+    state: AppState,
+    phys: PhysicsOutput,
+    boat: BoatSceneHandle,
+    windCtx: ReturnType<typeof buildWindFieldContext>,
+    tackChanged: boolean
+  ): void {
+    const m = phys.main;
+    const rig = phys.rig;
+    const lee = phys.leewardSign;
+    const gooseneck = boat.getGooseneckPos();
+    const clewT = getMainClewT(state.main.outhaul, m.footScale);
+    const clewPos = boat.getBoomPoint(clewT);
+    const boomRise = clewPos.y - gooseneck.y;
+    const baseFootHoriz = Math.hypot(clewPos.x - gooseneck.x, clewPos.z - gooseneck.z);
+    const boomTopOffset = m.reefLevel > 0 ? 0.14 + m.reefLevel * 0.04 : 0.08;
+
+    const fullSpanT = 0.985 - BOAT_DIMS.gooseneckT;
+    const reefedMaxT = BOAT_DIMS.gooseneckT + fullSpanT * m.hoistScale;
+    const headDropT = m.headDrop / rig.mastHeight;
+    const activeMaxT = Math.max(BOAT_DIMS.gooseneckT + 0.25, reefedMaxT - headDropT);
+
+    // Cut key: rebuild unstretched cloth rest lengths ONLY when rig type or reef level changes!
+    // Notice: backstay mast bend, outhaul, halyard, cunningham, leech line do NOT rebuild the cut —
+    // they physically DEFORM the constant-cut cloth membrane!
+    const cutKey = `${rig.rigType}_${m.reefLevel}`;
+    const evalCutShape = (u: number, v: number, useCurrentMast: boolean): [number, number, number] => {
+      // Unbent straight reference mast for rest-length cut (with built-in luff round that backstay bend removes!)
+      const refRig: RigState = useCurrentMast
+        ? rig
+        : { ...rig, mastBend: 0.06, mastRakeRad: 0.03 };
+      const mastT = lerp(BOAT_DIMS.gooseneckT, useCurrentMast ? activeMaxT : reefedMaxT, v);
+      const luff = getMastPoint(refRig, mastT);
+      const refFoot = BOAT_DIMS.boomLength * 0.94 * m.footScale;
+      const footLen = useCurrentMast ? baseFootHoriz : refFoot;
+      const roach = 0.56 * m.roachScale * Math.sin(Math.PI * Math.pow(v, 0.78));
+      const chord = Math.max(0.28, footLen * (1 - 0.84 * Math.pow(v, 1.32)) + roach);
+
+      const yaw = useCurrentMast
+        ? m.boomAngleRad + lee * m.twistRad * Math.pow(v, 1.15)
+        : lee * 0.22;
+      const dx = Math.sin(yaw);
+      const dz = Math.cos(yaw);
+      const nx = lee * dz;
+      const nz = -lee * dx;
+
+      // Built-in sailmaker broadseam camber (~13.5% mid, ~10% lower) + luff round!
+      const designedDepth = lerp(0.145, 0.115, Math.pow(1 - v, 2)) * (1 - 0.18 * v * v);
+      const camber = evalAirfoil(u, 0.42) * designedDepth * chord;
+      // Built-in mast-bend luff round (~0.10m extra forward cloth at mid-luff that flattens when mast bends!)
+      const luffRoundExtra = !useCurrentMast ? 0.11 * Math.sin(Math.PI * v) * Math.pow(1 - u, 1.5) : 0;
+
+      return [
+        luff[0] + dx * (u * chord) + nx * camber,
+        luff[1] + boomTopOffset * (1 - v) + (useCurrentMast ? boomRise * u * (1 - v) : 0),
+        luff[2] + dz * (u * chord) + nz * camber - luffRoundExtra,
+      ];
+    };
+
+    let needWarmup = false;
+    if (cutKey !== this.lastMainCutKey) {
+      this.lastMainCutKey = cutKey;
+      this.mainSim.buildFromCut((u, v) => evalCutShape(u, v, false), true);
+      this.mainSim.teleportToCut((u, v) => evalCutShape(u, v, true));
+      needWarmup = true;
+    } else if (tackChanged) {
+      this.mainSim.teleportToCut((u, v) => evalCutShape(u, v, true));
+      needWarmup = true;
+    }
+
+    // Dynamic control line rest-length scaling:
+    // - Mainsheet + Boom Vang vertical leech tension controls overall leech tightness & upper twist!
+    const leechDownStrength = clamp(
+      state.main.mainSheet * (1 - clamp((Math.abs(m.boomAngleRad) * 57.3 - 18) / 55, 0, 0.72)) +
+        state.main.boomVang * 0.85,
+      0,
+      1.05
+    );
+    const vangLeechScale = lerp(1.045, 0.986, clamp(leechDownStrength, 0, 1));
+    // - Leech line: slack (<0.30) adds trailing-edge flutter; 0.30..0.55 is neutral; >0.55 hooks leech to windward!
+    const leechLineDelta =
+      state.main.leechLine < 0.30
+        ? lerp(0.032, 0.0, state.main.leechLine / 0.30)
+        : state.main.leechLine > 0.55
+          ? lerp(0.0, -0.065, (state.main.leechLine - 0.55) / 0.45)
+          : 0.0;
+    this.mainSim.leechTapeScale = vangLeechScale + leechLineDelta;
+
+    // - Halyard + Cunningham: slack leaves loose vertical luff tape -> REAL HORIZONTAL LUFF WRINKLES!
+    const luffTension = clamp(state.main.mainHalyard * 0.62 + state.main.mainCunningham * 0.42, 0, 1.05);
+    this.mainSim.luffTapeScale = lerp(1.048, 0.978, clamp(luffTension, 0, 1));
+
+    // - Outhaul: tensions lower foot tape cleanly
+    this.mainSim.footTapeScale = lerp(1.055, 0.985, state.main.outhaul);
+
+    // Pins along actual bent & raked mast (luff u=0) + tack & outhaul clew on boom!
+    const pins: PinConstraint[] = [];
+    for (let iv = 0; iv <= MAIN_SIM_V; iv++) {
+      const v = iv / MAIN_SIM_V;
+      const cunnPullV = state.main.mainCunningham * 0.032 * Math.sin(Math.PI * Math.min(1, v * 2.2));
+      const mastT = lerp(BOAT_DIMS.gooseneckT, activeMaxT, clamp(v - cunnPullV, 0, 1));
+      const mp = getMastPoint(rig, mastT);
+      pins.push({
+        nodeIndex: this.mainSim.nodeIndex(0, iv),
+        x: mp[0],
+        y: mp[1] + boomTopOffset * (1 - v),
+        z: mp[2] + 0.06,
+        weight: 1.0,
+      });
+    }
+
+    // Pin clew directly to the outhaul car on top of the boom!
+    pins.push({
+      nodeIndex: this.mainSim.nodeIndex(MAIN_SIM_U, 0),
+      x: clewPos.x,
+      y: clewPos.y + boomTopOffset,
+      z: clewPos.z,
+      weight: 1.0,
+    });
+
+    // Vertical leech tension tether from boom clew to v=0.68 leech (strictly >= 0.685 so it tensions twist cleanly without compressing cloth!)
+    const tethers: RopeTether[] = [];
+    const upperLeechIdx = this.mainSim.nodeIndex(MAIN_SIM_U, Math.round(MAIN_SIM_V * 0.68));
+    const headPt = getMastPoint(rig, activeMaxT);
+    const maxLeechSpan = Math.hypot(clewPos.x - headPt[0], clewPos.y - headPt[1], clewPos.z - headPt[2]);
+    tethers.push({
+      nodeIndex: upperLeechIdx,
+      ax: clewPos.x,
+      ay: clewPos.y + boomTopOffset,
+      az: clewPos.z,
+      maxLength: maxLeechSpan * lerp(0.76, 0.685, clamp(leechDownStrength, 0, 1)),
+      compliance: 0.0006,
+    });
+
+    // Per-particle collision against shrouds, swept spreaders, backstay, and boom top!
+    this.mainSim.resolveCollision = (pos, i3, iu, iv, u, v) => {
+      const mastT = lerp(BOAT_DIMS.gooseneckT, activeMaxT, v);
+      const mp = getMastPoint(rig, mastT);
+      const [cx, cy, cz] = clampMainVertexToRig(rig, pos[i3], pos[i3 + 1], pos[i3 + 2], mp[2], lee, u);
+      pos[i3] = cx;
+      // Keep lower foot cleanly above the boom top surface
+      const minFootY = gooseneck.y + boomTopOffset + boomRise * u;
+      pos[i3 + 1] = iv === 0 && cy < minFootY ? minFootY : cy;
+      pos[i3 + 2] = cz;
+    };
+
+    if (needWarmup) {
+      for (let w = 0; w < 24; w++) {
+        this.mainSim.step(0.016, windCtx, pins, tethers, 6);
+      }
+    } else {
+      this.mainSim.step(dt, windCtx, pins, tethers, 7);
+    }
+
+    this.telemetry.mainHead = this.mainSim.totals.headPos;
+    this.telemetry.mainClew = this.mainSim.totals.clewPos;
+  }
+
+  private stepGenoa(
+    dt: number,
+    state: AppState,
+    phys: PhysicsOutput,
+    windCtx: ReturnType<typeof buildWindFieldContext>,
+    tackChanged: boolean
+  ): void {
+    const g = phys.genoa;
+    const rig = phys.rig;
+    const side = g.sideSign;
+    const maxStayT = Math.max(0.58, 0.99 - g.headDrop / 12.2);
+
+    // Quantize furl amount gently for cut rebuilds so furling shrinks the real cloth cleanly
+    const furlBucket = Math.round(g.furlAmount * 20);
+    const cutKey = `${rig.rigType}_${furlBucket}_${g.wingOnWingActive ? 'w' : 'n'}`;
+
+    const evalCutShape = (u: number, v: number, useCurrent: boolean): [number, number, number] => {
+      const refRig = useCurrent ? rig : { ...rig, forestaySag: 0.06 };
+      const stayT = v * (useCurrent ? maxStayT : 0.98);
+      const luff = getForestayPoint(refRig, stayT, phys.leewardSign);
+      const head = getForestayPoint(refRig, useCurrent ? maxStayT : 0.98, phys.leewardSign);
+      const clew = useCurrent
+        ? g.clewLocal
+        : [
+            side * g.footLength * 0.32,
+            2.15 + g.furlAmount * 0.65,
+            BOAT_DIMS.forestayDeckZ + g.footLength * 0.92,
+          ];
+      const lx = lerp(clew[0], head[0], Math.pow(v, 0.96));
+      const ly = lerp(clew[1], head[1], Math.pow(v, 0.96));
+      const lz = lerp(clew[2], head[2], Math.pow(v, 0.96));
+
+      const chX = lx - luff[0];
+      const chZ = lz - luff[2];
+      const hLen = Math.hypot(chX, chZ) || 1;
+      const nx = (side * chZ) / hLen;
+      const nz = (-side * chX) / hLen;
+      const depth = 0.125 * hLen * (1 - 0.16 * v * v);
+      const off = evalAirfoil(u, 0.40) * depth;
+
+      return [
+        luff[0] + chX * u + nx * off,
+        luff[1] + (ly - luff[1]) * u,
+        luff[2] + chZ * u + nz * off,
+      ];
+    };
+
+    let needWarmup = false;
+    if (cutKey !== this.lastGenoaCutKey) {
+      this.lastGenoaCutKey = cutKey;
+      this.genoaSim.buildFromCut((u, v) => evalCutShape(u, v, false), true);
+      this.genoaSim.teleportToCut((u, v) => evalCutShape(u, v, true));
+      needWarmup = true;
+    } else if (tackChanged) {
+      this.genoaSim.teleportToCut((u, v) => evalCutShape(u, v, true));
+      needWarmup = true;
+    }
+
+    // Halyard + Cunningham control luff tape tension; Jib Car fore/aft directly shifts leech vs foot tension!
+    const luffTension = clamp(state.genoa.jibHalyard * 0.68 + state.genoa.jibCunningham * 0.38, 0, 1.05);
+    this.genoaSim.luffTapeScale = lerp(1.05, 0.982, clamp(luffTension, 0, 1));
+    // Car forward (1) tensions leech & eases foot; car aft (0) tensions foot & opens leech!
+    this.genoaSim.leechTapeScale = lerp(1.032, 0.968, state.genoa.jibCar);
+    this.genoaSim.footTapeScale = lerp(0.975, 1.038, state.genoa.jibCar);
+
+    // Pin luff (u = 0) along the ACTUAL sagging forestay!
+    const pins: PinConstraint[] = [];
+    for (let iv = 0; iv <= GENOA_SIM_V; iv++) {
+      const v = iv / GENOA_SIM_V;
+      const cunnPullV = state.genoa.jibCunningham * 0.025 * Math.sin(Math.PI * Math.min(1, v * 2.2));
+      const stayT = clamp(v - cunnPullV, 0, 1) * maxStayT;
+      const fp = getForestayPoint(rig, stayT, phys.leewardSign);
+      pins.push({
+        nodeIndex: this.genoaSim.nodeIndex(0, iv),
+        x: fp[0],
+        y: fp[1],
+        z: fp[2],
+        weight: 1.0,
+      });
+    }
+
+    const tethers: RopeTether[] = [];
+    const clewIdx = this.genoaSim.nodeIndex(GENOA_SIM_U, 0);
+
+    if (g.wingOnWingActive) {
+      // Pin clew directly to the fixed-length (4.35m) Whisker Pole tip!
+      pins.push({
+        nodeIndex: clewIdx,
+        x: g.clewLocal[0],
+        y: g.clewLocal[1],
+        z: g.clewLocal[2],
+        weight: 1.0,
+      });
+    } else {
+      // REAL 3D JIB SHEET ROPE TETHER from clew to actual Jib Car / Inhauler / Outhauler lead point!
+      // Length calibrated to the geometric distance between leadPoint and target clew so jibSheet=0.86 sheets close-hauled cleanly!
+      const lead = g.leadPointLocal;
+      const nominalDist = Math.hypot(
+        g.clewLocal[0] - lead[0],
+        g.clewLocal[1] - lead[1],
+        g.clewLocal[2] - lead[2]
+      );
+      const sheetLen = Math.max(0.45, nominalDist * 0.94);
+
+      tethers.push({
+        nodeIndex: clewIdx,
+        ax: lead[0],
+        ay: lead[1],
+        az: lead[2],
+        maxLength: sheetLen,
+        compliance: 0.00015,
+      });
+
+      // Gentle lazy-sheet / car-angle directional assist only during tack/gybe crossover
+      if (state.maneuver.active) {
+        pins.push({
+          nodeIndex: clewIdx,
+          x: g.clewLocal[0],
+          y: g.clewLocal[1],
+          z: g.clewLocal[2],
+          weight: 0.25,
+        });
+      }
+    }
+
+    // Genoa collision: keep above deck & prevent passing inward through the mast!
+    this.genoaSim.resolveCollision = (pos, i3, iu, _iv, _u, v) => {
+      if (iu === 0) return;
+      if (pos[i3 + 1] < BOAT_DIMS.deckY + 0.28) {
+        pos[i3 + 1] = BOAT_DIMS.deckY + 0.28;
+      }
+      // Keep overlapping genoa outside mast tube
+      const mastPt = getMastPoint(rig, clamp((pos[i3 + 1] - rig.mastBaseY) / rig.mastHeight, 0, 1));
+      const dxM = pos[i3] - mastPt[0];
+      const dzM = pos[i3 + 2] - mastPt[2];
+      const rM = Math.hypot(dxM, dzM);
+      if (rM < 0.22 && v < 0.95) {
+        pos[i3] = mastPt[0] + side * 0.22;
+      }
+    };
+
+    if (needWarmup) {
+      for (let w = 0; w < 22; w++) {
+        this.genoaSim.step(0.016, windCtx, pins, tethers, 6);
+      }
+    } else {
+      this.genoaSim.step(dt, windCtx, pins, tethers, 7);
+    }
+
+    this.telemetry.genoaHead = this.genoaSim.totals.headPos;
+    this.telemetry.genoaClew = this.genoaSim.totals.clewPos;
+  }
+
+  private stepSpinnaker(
+    dt: number,
+    state: AppState,
+    phys: PhysicsOutput,
+    windCtx: ReturnType<typeof buildWindFieldContext>,
+    tackChanged: boolean
+  ): void {
+    const sp = phys.spinnaker;
+    const rig = phys.rig;
+    const lee = phys.leewardSign;
+    const wind = phys.tackSign;
+    const isSym = sp.type === 'sym';
+    const cut: KiteCutSpec = isSym ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
+
+    // Cut key: rebuild 3D nylon cut rest lengths whenever kite type, cut (A1-A4/S1-S4), hoist, or bowsprit changes!
+    const cutKey = `${sp.type}_${sp.cutId}_${rig.kiteHoist}_${state.bowsprit ? 1 : 0}`;
+
+    // Real sailmaker 3D unstretched cut shape (encoding exact SF, SMG, SLU, SLE, draftPos, luffRound!)
+    const evalDesignedCut = (u: number, v: number, useCurrentCorners: boolean): [number, number, number] => {
+      const tack = useCurrentCorners
+        ? sp.tackLocal
+        : isSym
+          ? [wind * 3.1, 2.8, -3.5]
+          : [0, BOAT_DIMS.forestayDeckY + 0.3, BOAT_DIMS.forestayDeckZ - (state.bowsprit ? BOAT_DIMS.bowspritLength : 0)];
+      const clew = useCurrentCorners
+        ? sp.clewLocal
+        : isSym
+          ? [lee * 3.1, 2.8, -3.5]
+          : [lee * 2.8, 2.3, -2.0];
+      const head = useCurrentCorners ? sp.headLocal : getMastPoint(rig, rig.spinHalyardMastT);
+
+      const fDx = clew[0] - tack[0];
+      const fDz = clew[2] - tack[2];
+      const fLen = Math.hypot(fDx, fDz) || 1;
+      const chX = fDx / fLen;
+      const chZ = fDz / fLen;
+      const outX = lee * chZ;
+      const outZ = -lee * chX;
+
+      let lx = lerp(tack[0], head[0], v);
+      let ly = lerp(tack[1], head[1], v);
+      let lz = lerp(tack[2], head[2], v);
+      let tx = lerp(clew[0], head[0], v);
+      let ty = lerp(clew[1], head[1], v);
+      let tz = lerp(clew[2], head[2], v);
+
+      const lr = cut.luffRound * (rig.kiteHoist === 'fractional' ? 0.87 : 1.0);
+      if (isSym) {
+        const symEnv = Math.sin(Math.PI * Math.pow(v, 0.78));
+        const flare = lr * 0.68 * symEnv;
+        const fwd = lr * 0.55 * symEnv;
+        lx += -chX * flare + outX * fwd;
+        lz += -chZ * flare + outZ * fwd;
+        tx += chX * flare + outX * fwd;
+        tz += chZ * flare + outZ * fwd;
+      } else {
+        const luffEnv = Math.sin(Math.PI * Math.pow(v, 0.76));
+        const leechEnv = Math.sin(Math.PI * Math.pow(v, 0.90));
+        lx += (-chX * 0.42 + outX * 0.32 + wind * 0.44) * lr * luffEnv;
+        lz += (-chZ * 0.60 + outZ * 0.40) * lr * luffEnv;
+        tx += (chX * 0.16 + outX * 0.20) * lr * leechEnv;
+        tz += (chZ * 0.16 + outZ * 0.20) * lr * leechEnv;
+      }
+
+      const secDx = tx - lx;
+      const secDz = tz - lz;
+      const secChord = Math.max(0.2, Math.hypot(secDx, secDz));
+      const sChX = secDx / secChord;
+      const sChZ = secDz / secChord;
+      const nx = lee * sChZ;
+      const nz = -lee * sChX;
+
+      // Exact cloth girth G(v) from SF & SMG/SF
+      const baseTaper = Math.pow(1 - v, 0.72);
+      const shoulderArch = Math.sin(Math.PI * Math.pow(v, 0.84));
+      const targetGirth = Math.max(0.1, sp.sfMeters * (baseTaper + (cut.smgRatio - 0.607) * shoulderArch));
+      const excess = Math.max(0.06, targetGirth / secChord - 1);
+      const rawDepth = secChord * Math.sqrt(0.375 * excess);
+      const maxRatio = isSym ? lerp(0.25, 0.46, clamp((cut.smgRatio - 0.78) / 0.26, 0, 1)) : lerp(0.18, 0.38, clamp((cut.smgRatio - 0.75) / 0.25, 0, 1));
+      const depth = clamp(rawDepth, secChord * 0.10, secChord * maxRatio) * Math.pow(1 - Math.pow(v, 3.2), 0.75);
+
+      const profileU = isSym ? Math.pow(Math.sin(Math.PI * u), 0.88) : evalAirfoil(u, cut.draftPos);
+      const bulge = profileU * depth;
+      const footArchY = (isSym ? 0.62 : 0.28) * Math.sin(Math.PI * u) * Math.pow(1 - v, 2.2);
+
+      const rx = lerp(lx, tx, u) + nx * bulge;
+      const ry = lerp(ly, ty, u) + footArchY;
+      const rz = lerp(lz, tz, u) + nz * bulge;
+      return clampSpinVertexOutOfForetriangle(rig, rx, ry, rz, lee, v);
+    };
+
+    let needWarmup = false;
+    if (cutKey !== this.lastSpinCutKey) {
+      this.lastSpinCutKey = cutKey;
+      this.spinSim.buildFromCut((u, v) => evalDesignedCut(u, v, false), true);
+      this.spinSim.teleportToCut((u, v) => evalDesignedCut(u, v, true));
+      needWarmup = true;
+    } else if (tackChanged) {
+      this.spinSim.teleportToCut((u, v) => evalDesignedCut(u, v, true));
+      needWarmup = true;
+    }
+
+    this.spinSim.leechTapeScale = 1.0;
+    this.spinSim.luffTapeScale = 1.0;
+    this.spinSim.footTapeScale = 1.0;
+
+    // --- REAL 3-CORNER TETHERING (ONLY HEAD, TACK, CLEW ARE CONSTRAINED — CLOTH FLIES FREE!) ---
+    const pins: PinConstraint[] = [];
+    const tethers: RopeTether[] = [];
+
+    // 1. Head row (iv = SPIN_SIM_V) gathers cleanly to the spinnaker head ring, tethered by SPINNAKER HALYARD!
+    const hoistPt = getMastPoint(rig, rig.spinHalyardMastT);
+    const halyardLen = 0.25 + (1 - state.spinnaker.spinHalyard) * 2.05;
+    for (let iu = 0; iu <= SPIN_SIM_U; iu++) {
+      const idx = this.spinSim.nodeIndex(iu, SPIN_SIM_V);
+      if (state.spinnaker.spinHalyard > 0.96) {
+        // Hard masthead hoist
+        pins.push({
+          nodeIndex: idx,
+          x: hoistPt[0] + (iu / SPIN_SIM_U - 0.5) * 0.08,
+          y: hoistPt[1] - 0.05,
+          z: hoistPt[2] - 0.24,
+          weight: 1.0,
+        });
+      } else {
+        // Eased halyard rope tether! Head floats forward & down naturally in the wind!
+        tethers.push({
+          nodeIndex: idx,
+          ax: hoistPt[0],
+          ay: hoistPt[1],
+          az: hoistPt[2] - 0.14,
+          maxLength: halyardLen,
+          compliance: 0.0002,
+        });
+      }
+    }
+
+    // 2. Tack corner (iu = 0, iv = 0):
+    const tackIdx = this.spinSim.nodeIndex(0, 0);
+    if (isSym) {
+      // Symmetrical: pinned directly to the fixed-length (4.55m) Spinnaker Pole tip!
+      pins.push({
+        nodeIndex: tackIdx,
+        x: rig.poleTipLocal[0],
+        y: rig.poleTipLocal[1],
+        z: rig.poleTipLocal[2],
+        weight: 1.0,
+      });
+    } else {
+      // Asym (on Bowsprit/Stemhead) or Asym-on-Pole: REAL TACK LINE ROPE TETHER!
+      const anchor = sp.tackAnchorLocal;
+      const tackRopeLen = 0.16 + (1 - state.spinnaker.spinTackLine) * 1.95;
+      tethers.push({
+        nodeIndex: tackIdx,
+        ax: anchor[0],
+        ay: anchor[1],
+        az: anchor[2],
+        maxLength: tackRopeLen,
+        compliance: 0.00025,
+      });
+    }
+
+    // 3. Clew corner (iu = SPIN_SIM_U, iv = 0): REAL SPINNAKER SHEET ROPE TETHER to Sheet Lead / Twing Block!
+    const clewIdx = this.spinSim.nodeIndex(SPIN_SIM_U, 0);
+    const sheetLead = sp.sheetLeadLocal;
+    // Calibrate rope length directly from sheetLead to the physical cloth-constrained clew target
+    // so sheet=1 pulls tight/flat and sheet=0 pays out generous slack allowing clew to float forward & luff to curl!
+    const activeSheetLen = Math.max(
+      1.6,
+      Math.hypot(
+        sp.clewLocal[0] - sheetLead[0],
+        sp.clewLocal[1] - sheetLead[1],
+        sp.clewLocal[2] - sheetLead[2]
+      )
+    );
+
+    tethers.push({
+      nodeIndex: clewIdx,
+      ax: sheetLead[0],
+      ay: sheetLead[1],
+      az: sheetLead[2],
+      maxLength: activeSheetLen,
+      compliance: 0.00025,
+    });
+
+    // Snuffer Sock axis for radial compression above sockBottomV
+    const sockActive = sp.snufferSock > 0.02;
+    const sockBottomV = sp.sockBottomV;
+    const tackRef = this.spinSim.totals.tackPos;
+    const headRef = this.spinSim.totals.headPos;
+
+    // Collision: Foretriangle keep-out + Foredeck clearance + Snuffer Sock compression!
+    this.spinSim.resolveCollision = (pos, i3, _iu, _iv, u, v) => {
+      const [cx, cy, cz] = clampSpinVertexOutOfForetriangle(
+        rig,
+        pos[i3],
+        pos[i3 + 1],
+        pos[i3 + 2],
+        lee,
+        v
+      );
+      pos[i3] = cx;
+      pos[i3 + 1] = Math.max(BOAT_DIMS.deckY + 0.35, cy);
+      pos[i3 + 2] = cz;
+
+      // Snuffer Sock radial constraint: everything above sockBottomV gathers tightly inside the sleeve!
+      if (sockActive && v >= sockBottomV - 0.04) {
+        const axX = lerp(tackRef[0], headRef[0], v);
+        const axY = lerp(tackRef[1], headRef[1], v);
+        const axZ = lerp(tackRef[2], headRef[2], v) - Math.sin(Math.PI * v) * 0.42;
+        const [sx, sy, sz] = clampSpinVertexOutOfForetriangle(rig, axX, axY, axZ, lee, v);
+        const pull = clamp((v - (sockBottomV - 0.04)) / 0.10, 0, 1);
+        const angle = u * Math.PI * 2;
+        const targetR = 0.14;
+        const tx = sx + Math.cos(angle) * targetR;
+        const tz = sz + Math.sin(angle) * targetR;
+        pos[i3] = lerp(pos[i3], tx, pull * 0.85);
+        pos[i3 + 1] = lerp(pos[i3 + 1], sy, pull * 0.65);
+        pos[i3 + 2] = lerp(pos[i3 + 2], tz, pull * 0.85);
+      }
+    };
+
+    if (needWarmup) {
+      for (let w = 0; w < 24; w++) {
+        this.spinSim.step(0.016, windCtx, pins, tethers, 6);
+      }
+    } else {
+      this.spinSim.step(dt, windCtx, pins, tethers, 8);
+    }
+
+    this.telemetry.spinHead = this.spinSim.totals.headPos;
+    this.telemetry.spinTack = this.spinSim.totals.tackPos;
+    this.telemetry.spinClew = this.spinSim.totals.clewPos;
+  }
+
+  private updateTelemetryAndTelltales(phys: PhysicsOutput): void {
+    const t = this.telemetry;
+
+    // 1. Live VSPARS cross-section scans directly from actual simulated 3D cloth!
+    t.mainProfiles = phys.main.active
+      ? this.mainSim.scanHorizontalProfiles([0.26, 0.52, 0.76], phys.leewardSign)
+      : [];
+    t.genoaProfiles =
+      phys.genoa.active && phys.genoa.furlAmount < 0.94
+        ? this.genoaSim.scanHorizontalProfiles([0.26, 0.52, 0.76], phys.genoa.sideSign)
+        : [];
+    t.spinProfiles = phys.spinnaker.active
+      ? this.spinSim.scanHorizontalProfiles([0.25, 0.50, 0.75], phys.leewardSign)
+      : [];
+
+    // 2. Real physics-driven telltales read straight from local cloth triangle aerodynamics!
+    const mapFlowToRibbon = (flow: number): number => {
+      if (flow < -1.3) return 0; // shadowed/limp
+      if (flow < -0.35) return -1; // luffing/lifting!
+      if (flow < 0.45) return 0; // stalled/drooping!
+      return 1; // attached streaming aft!
+    };
+
+    if (phys.main.active) {
+      t.mainLeechTelltales = [0.25, 0.48, 0.70, 0.88].map((v) =>
+        mapFlowToRibbon(this.mainSim.sampleFlowState(0.96, v))
+      );
+    }
+
+    if (phys.genoa.active && phys.genoa.furlAmount < 0.92) {
+      const heights = [0.24, 0.50, 0.76];
+      t.genoaWindTelltales = heights.map((v) => {
+        const f = this.genoaSim.sampleFlowState(0.18, v);
+        // Windward telltale lifts & flutters when luffing (negative incidence), streams when attached or stalled!
+        return f < -0.25 ? -1 : f < -1.4 ? 0 : 1;
+      });
+      t.genoaLeeTelltales = heights.map((v) => {
+        const f = this.genoaSim.sampleFlowState(0.18, v);
+        // Leeward telltale stalls & drops when over-trimmed/stalled (flow ~ 0), streams when attached or slightly pinching!
+        return f > -0.25 && f < 0.45 ? 0 : f < -1.4 ? 0 : 1;
+      });
+      t.genoaLeechTelltales = heights.map((v) =>
+        mapFlowToRibbon(this.genoaSim.sampleFlowState(0.95, v))
+      );
+    }
+
+    if (phys.spinnaker.active) {
+      const heights = [0.28, 0.55, 0.80];
+      t.spinLuffTelltales = heights.map((v) =>
+        mapFlowToRibbon(this.spinSim.sampleFlowState(0.10, v))
+      );
+      t.spinLeechTelltales = heights.map((v) =>
+        mapFlowToRibbon(this.spinSim.sampleFlowState(0.94, v))
+      );
+    }
+
+    // 3. Aggregate real aerodynamic efficiency & heeling moment
+    let effSum = 0;
+    let wSum = 0;
+    let totalHeelMom = 0;
+    if (phys.main.active) {
+      effSum += this.mainSim.totals.avgEfficiency * 0.52;
+      wSum += 0.52;
+      totalHeelMom += this.mainSim.totals.heelMomentNm;
+    }
+    if (phys.genoa.active && phys.genoa.furlScale > 0.08) {
+      const gw = 0.48 * phys.genoa.furlScale;
+      effSum += this.genoaSim.totals.avgEfficiency * gw;
+      wSum += gw;
+      totalHeelMom += this.genoaSim.totals.heelMomentNm;
+    }
+    if (phys.spinnaker.active && phys.spinnaker.snufferSock < 0.92) {
+      const sw = 0.58 * (1 - phys.spinnaker.snufferSock);
+      effSum += this.spinSim.totals.avgEfficiency * sw;
+      wSum += sw;
+      totalHeelMom += this.spinSim.totals.heelMomentNm;
+    }
+    t.aeroEfficiency = wSum > 0 ? clamp(effSum / wSum, 0.08, 1.0) : 0;
+    // Righting moment stiffness for a ~5,800 kg 38-ft performance sloop (~62,000 N*m/rad)
+    const rawHeelRad = Math.asin(clamp(Math.abs(totalHeelMom) / 68000, 0, 0.54));
+    t.aeroHeelDeg = (rawHeelRad * 180) / Math.PI;
+  }
+}

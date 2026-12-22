@@ -1,10 +1,17 @@
 import * as THREE from 'three';
 import { AppState, PhysicsOutput } from '../types';
+import { LiveSailTelemetry } from '../engine/sailEngine';
 import { SailsSceneHandle } from './sails';
 
 export interface TelltalesHandle {
   group: THREE.Group;
-  update: (state: AppState, phys: PhysicsOutput, sails: SailsSceneHandle, timeSec: number) => void;
+  update: (
+    state: AppState,
+    phys: PhysicsOutput,
+    live: LiveSailTelemetry,
+    sails: SailsSceneHandle,
+    timeSec: number
+  ) => void;
 }
 
 interface RibbonItem {
@@ -176,33 +183,38 @@ export function createTelltalesAndFlow(): TelltalesHandle {
     });
   }
 
-  const update = (state: AppState, phys: PhysicsOutput, sails: SailsSceneHandle, timeSec: number) => {
+  const update = (
+    state: AppState,
+    phys: PhysicsOutput,
+    live: LiveSailTelemetry,
+    sails: SailsSceneHandle,
+    timeSec: number
+  ) => {
     telltaleGroup.visible = state.toggles.telltales;
     flowGroup.visible = state.toggles.flow;
 
     const lee = phys.leewardSign;
 
-    // --- Update Mainsail Telltales ---
+    // --- Update Mainsail Telltales (driven by REAL simulated triangle flow!) ---
     for (let i = 0; i < mainHeights.length; i++) {
       const r = mainLeechRibbons[i];
       r.mesh.visible = phys.main.active && state.toggles.telltales;
       if (!r.mesh.visible) continue;
       const sample = sails.sampleMain(1.0, mainHeights[i]);
       const normalOut = sample.normalLeeward.clone();
-      // Ensure normalOut points toward leeward side consistently
       if (normalOut.x * lee < 0) normalOut.negate();
       updateRibbon(
         r,
         sample.position,
         sample.tangentChord,
         normalOut,
-        phys.main.leechTelltaleFlow[i] ?? 1,
+        live.mainLeechTelltales[i] ?? 1,
         timeSec,
         i * 2.1
       );
     }
 
-    // --- Update Genoa Telltales ---
+    // --- Update Genoa Telltales (driven by REAL simulated triangle flow!) ---
     for (let i = 0; i < genoaHeights.length; i++) {
       const rw = genoaWindRibbons[i];
       const rl = genoaLeeRibbons[i];
@@ -219,20 +231,19 @@ export function createTelltalesAndFlow(): TelltalesHandle {
       if (normalLee.x * gSide < 0) normalLee.negate();
       const normalWind = normalLee.clone().negate();
 
-      // Offset slightly onto windward & leeward faces so zero z-fighting!
       const anchorWind = luffSample.position.clone().addScaledVector(normalWind, 0.045);
       const anchorLee = luffSample.position.clone().addScaledVector(normalLee, 0.045);
 
-      updateRibbon(rw, anchorWind, luffSample.tangentChord, normalWind, phys.genoa.windwardTelltale[i] ?? 1, timeSec, i * 1.7);
-      updateRibbon(rl, anchorLee, luffSample.tangentChord, normalLee, phys.genoa.leewardTelltale[i] ?? 1, timeSec, i * 1.7 + 0.9);
+      updateRibbon(rw, anchorWind, luffSample.tangentChord, normalWind, live.genoaWindTelltales[i] ?? 1, timeSec, i * 1.7);
+      updateRibbon(rl, anchorLee, luffSample.tangentChord, normalLee, live.genoaLeeTelltales[i] ?? 1, timeSec, i * 1.7 + 0.9);
 
       const leechSample = sails.sampleGenoa(1.0, genoaHeights[i]);
       const leechNorm = leechSample.normalLeeward.clone();
       if (leechNorm.x * gSide < 0) leechNorm.negate();
-      updateRibbon(rLeech, leechSample.position, leechSample.tangentChord, leechNorm, phys.genoa.leechTelltale[i] ?? 1, timeSec, i * 3.1);
+      updateRibbon(rLeech, leechSample.position, leechSample.tangentChord, leechNorm, live.genoaLeechTelltales[i] ?? 1, timeSec, i * 3.1);
     }
 
-    // --- Update Spinnaker Telltales ---
+    // --- Update Spinnaker Telltales (driven by REAL simulated triangle flow!) ---
     for (let i = 0; i < spinHeights.length; i++) {
       const rLuff = spinLuffRibbons[i];
       const rLeech = spinLeechRibbons[i];
@@ -246,14 +257,14 @@ export function createTelltalesAndFlow(): TelltalesHandle {
 
       const sLuff = sails.sampleSpin(0.06, spinHeights[i]);
       const nLuff = sLuff.normalLeeward.clone();
-      if (nLuff.z > 0) nLuff.negate(); // outward front face of kite
+      if (nLuff.z > 0) nLuff.negate();
       const aLuff = sLuff.position.clone().addScaledVector(nLuff, 0.05);
-      updateRibbon(rLuff, aLuff, sLuff.tangentChord, nLuff, phys.spinnaker.luffTelltale[i] ?? 1, timeSec, i * 2.5);
+      updateRibbon(rLuff, aLuff, sLuff.tangentChord, nLuff, live.spinLuffTelltales[i] ?? 1, timeSec, i * 2.5);
 
       const sLeech = sails.sampleSpin(1.0, spinHeights[i]);
       const nLeech = sLeech.normalLeeward.clone();
       if (nLeech.z > 0) nLeech.negate();
-      updateRibbon(rLeech, sLeech.position, sLeech.tangentChord, nLeech, phys.spinnaker.leechTelltale[i] ?? 1, timeSec, i * 2.5 + 1.3);
+      updateRibbon(rLeech, sLeech.position, sLeech.tangentChord, nLeech, live.spinLeechTelltales[i] ?? 1, timeSec, i * 2.5 + 1.3);
     }
 
     // --- Update 3D Airflow Streamlines ---
