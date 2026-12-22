@@ -1245,6 +1245,16 @@ export class SailClothSim {
       let fy = dirY * normalForceMag + q * area * dragTan * (rvy / relSpd);
       let fz = dirZ * normalForceMag + q * area * dragTan * (rvz / relSpd);
 
+      // Real Spinnaker Upward Aerodynamic Lift Vector:
+      // A pressurized curved spinnaker dome vents air downward under the arched foot and develops
+      // strong suction over its upward-sloping upper crown -> real net UPWARD lift that pulls
+      // the clew & sheets skyward whenever filled (which is why spinnaker twings are needed!),
+      // and vanishes when the kite collapses so the sail drops naturally under gravity!
+      if (this.kind === 'spinnaker' && normalForceMag > 0 && flowState >= 0) {
+        const upLiftGain = (0.24 + 0.18 * vMid) * (0.45 + 0.55 * clamp(spinCavityCp / 0.35, 0, 1));
+        fy += normalForceMag * upLiftGain;
+      }
+
       // Internal Spinnaker Surface Outflow Shear:
       // Caught air accelerating radially along the concave inside of the nylon from stagnation (uStag, vStag)
       // out toward the escaping edges applies gentle tangential scrubbing that broadens shoulders & arches the foot!

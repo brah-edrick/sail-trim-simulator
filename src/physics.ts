@@ -1449,29 +1449,30 @@ function solveSpinnaker(
 
   if (isSym) {
     // Symmetric kite: clew trims well aft & low toward stern quarter on tight reaches (tensioning leech cleanly!),
-    // and floats wide & forward into a balanced symmetrical parachute dome on deep runs!
+    // and floats wide, forward & HIGH (upward aerodynamic kite lift!) when sheet/twing are eased!
     const clewYawDeg = lerp(144, 38, Math.pow(sheetEase, 0.82));
     const clewYawRad = degToRad(clewYawDeg);
     const clewHorizR = clamp(sfMeters * 0.49 * (1 - sp.spinTwingSheet * 0.08), 2.9, 4.65);
     rawClewX = leewardSign * Math.sin(clewYawRad) * clewHorizR;
     rawClewZ = BOAT_DIMS.mastBaseZ - 0.50 - Math.cos(clewYawRad) * clewHorizR;
     rawClewY = clamp(
-      lerp(1.75, 3.65, sheetEase) - sp.spinTwingSheet * 0.65 - collapseAmount * 0.85,
-      1.45,
-      3.85
+      lerp(2.45, 4.75, sheetEase) - sp.spinTwingSheet * 1.45 - collapseAmount * 1.15,
+      1.55,
+      4.95
     );
   } else {
     // Asymmetric kite (A-sail): cut like a giant genoa!
-    // Clew orbits tack at physical foot chord distance (~0.68..0.82 * SF), swinging aft/inboard as sheet trims!
+    // Clew orbits tack at physical foot chord distance (~0.68..0.82 * SF), rising HIGH under upward kite lift
+    // when sheet & twing are eased, and pulled cleanly down as sheet/twing come on!
     const footChord = sfMeters * lerp(0.82, 0.68, sheetEase) * (1 - collapseAmount * 0.14);
     const footAngleDeg = clamp(lerp(50, 18, sp.spinSheet) - sp.spinTwingSheet * 6, 15, 56);
     const footAngleRad = degToRad(footAngleDeg);
     rawClewX = leewardSign * Math.sin(footAngleRad) * footChord;
     rawClewZ = tackLocal[2] + Math.cos(footAngleRad) * footChord;
     rawClewY = clamp(
-      lerp(3.15, 1.85, sp.spinSheet) - sp.spinTwingSheet * 0.75 - collapseAmount * 0.65,
-      1.45,
-      3.85
+      lerp(4.45, 2.35, sp.spinSheet) - sp.spinTwingSheet * 1.35 - collapseAmount * 1.05,
+      1.55,
+      4.85
     );
   }
 
