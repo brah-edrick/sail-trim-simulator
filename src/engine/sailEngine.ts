@@ -87,46 +87,59 @@ export class SailPhysicsEngine {
   readonly telemetry: LiveSailTelemetry;
 
   constructor() {
-    // 1. Mainsail: Dacron/laminate with 4 stiff horizontal battens (2 full upper, 2 partial lower)
+    // 1. Mainsail: Stiff carbon/Dacron racing laminate + 4 rigid fiberglass battens!
+    // Zero rubber stretch (LRA enabled), crisp foil shape, smooth high damping!
     this.mainSim = new SailClothSim({
       kind: 'main',
       segU: MAIN_SIM_U,
       segV: MAIN_SIM_V,
-      arealDensityKgM2: 0.28,
-      warpCompliance: 0.00012,
-      weftCompliance: 0.00010,
-      shearCompliance: 0.0014,
-      bendCompliance: 0.0040,
+      arealDensityKgM2: 0.36,
+      velDamp: 0.945,
+      aeroLoadScale: 0.62,
+      warpCompliance: 0.000005,
+      weftCompliance: 0.000005,
+      shearCompliance: 0.00018,
+      bendCompliance: 0.00055,
+      enableLra: true,
+      lraCompliance: 0.0,
       battenRows: [5, 10, 15, 19],
       battenStartU: [0.42, 0.36, 0.0, 0.0],
-      battenCompliance: 0.00010,
-      leechEdgeCompliance: 0.00012,
+      battenCompliance: 0.00004,
+      leechEdgeCompliance: 0.000015,
     });
 
-    // 2. Genoa: Crisp laminate/Dacron overlapping headsail
+    // 2. Genoa: Medium-stiff racing laminate headsail (crisp foil, no ballooning, softer than battened main!)
     this.genoaSim = new SailClothSim({
       kind: 'genoa',
       segU: GENOA_SIM_U,
       segV: GENOA_SIM_V,
-      arealDensityKgM2: 0.24,
-      warpCompliance: 0.00014,
-      weftCompliance: 0.00012,
-      shearCompliance: 0.0015,
-      bendCompliance: 0.0055,
-      leechEdgeCompliance: 0.00014,
+      arealDensityKgM2: 0.26,
+      velDamp: 0.962,
+      aeroLoadScale: 0.65,
+      warpCompliance: 0.000012,
+      weftCompliance: 0.000012,
+      shearCompliance: 0.00035,
+      bendCompliance: 0.0016,
+      enableLra: true,
+      lraCompliance: 0.00001,
+      leechEdgeCompliance: 0.000025,
     });
 
-    // 3. Spinnaker: Lightweight supple 0.75oz ripstop nylon (soft bending -> crisp real curl & folds!)
+    // 3. Spinnaker: Ultralight 0.65oz ripstop nylon — very light, supple, flowing & billowing!
     this.spinSim = new SailClothSim({
       kind: 'spinnaker',
       segU: SPIN_SIM_U,
       segV: SPIN_SIM_V,
-      arealDensityKgM2: 0.075,
-      warpCompliance: 0.00035,
-      weftCompliance: 0.00035,
-      shearCompliance: 0.0042,
-      bendCompliance: 0.065,
-      leechEdgeCompliance: 0.00032,
+      arealDensityKgM2: 0.068,
+      velDamp: 0.990,
+      aeroLoadScale: 1.0,
+      warpCompliance: 0.00030,
+      weftCompliance: 0.00030,
+      shearCompliance: 0.0038,
+      bendCompliance: 0.075,
+      enableLra: false,
+      lraCompliance: 0.0004,
+      leechEdgeCompliance: 0.00028,
     });
 
     this.telemetry = {
@@ -260,11 +273,10 @@ export class SailPhysicsEngine {
       const nx = lee * dz;
       const nz = -lee * dx;
 
-      // Built-in sailmaker broadseam camber (~13.5% mid, ~10% lower) + luff round!
-      const designedDepth = lerp(0.145, 0.115, Math.pow(1 - v, 2)) * (1 - 0.18 * v * v);
-      const camber = evalAirfoil(u, 0.42) * designedDepth * chord;
-      // Built-in mast-bend luff round (~0.10m extra forward cloth at mid-luff that flattens when mast bends!)
-      const luffRoundExtra = !useCurrentMast ? 0.11 * Math.sin(Math.PI * v) * Math.pow(1 - u, 1.5) : 0;
+      // Built-in sailmaker broadseam camber (~9.5% mid, ~7.5% lower) so inflated laminate hits crisp 11-14%!
+      const designedDepth = lerp(0.095, 0.072, Math.pow(1 - v, 2)) * (1 - 0.16 * v * v);
+      const camber = evalAirfoil(u, 0.41) * designedDepth * chord;
+      const luffRoundExtra = !useCurrentMast ? 0.055 * Math.sin(Math.PI * v) * Math.pow(1 - u, 1.5) : 0;
 
       return [
         luff[0] + dx * (u * chord) + nx * camber,
@@ -292,22 +304,24 @@ export class SailPhysicsEngine {
       0,
       1.05
     );
-    const vangLeechScale = lerp(1.045, 0.986, clamp(leechDownStrength, 0, 1));
+    const vangLeechScale = lerp(1.038, 0.992, clamp(leechDownStrength, 0, 1));
     // - Leech line: slack (<0.30) adds trailing-edge flutter; 0.30..0.55 is neutral; >0.55 hooks leech to windward!
     const leechLineDelta =
       state.main.leechLine < 0.30
-        ? lerp(0.032, 0.0, state.main.leechLine / 0.30)
+        ? lerp(0.028, 0.0, state.main.leechLine / 0.30)
         : state.main.leechLine > 0.55
-          ? lerp(0.0, -0.065, (state.main.leechLine - 0.55) / 0.45)
+          ? lerp(0.0, -0.055, (state.main.leechLine - 0.55) / 0.45)
           : 0.0;
     this.mainSim.leechTapeScale = vangLeechScale + leechLineDelta;
 
-    // - Halyard + Cunningham: slack leaves loose vertical luff tape -> REAL HORIZONTAL LUFF WRINKLES!
+    // - Halyard + Cunningham: slack leaves loose vertical luff tape -> horizontal luff wrinkles!
     const luffTension = clamp(state.main.mainHalyard * 0.62 + state.main.mainCunningham * 0.42, 0, 1.05);
-    this.mainSim.luffTapeScale = lerp(1.048, 0.978, clamp(luffTension, 0, 1));
+    this.mainSim.luffTapeScale = lerp(1.036, 0.988, clamp(luffTension, 0, 1));
 
-    // - Outhaul: tensions lower foot tape cleanly
-    this.mainSim.footTapeScale = lerp(1.055, 0.985, state.main.outhaul);
+    // - Outhaul: tensions lower foot tape cleanly (eased = full foot, tight = flat lower third!)
+    this.mainSim.footTapeScale = lerp(1.045, 0.985, state.main.outhaul);
+    // - Backstay mast bend physically absorbs built-in luff round & flattens mid-mainsail camber!
+    this.mainSim.midChordFlatten = clamp((rig.mastBend - 0.08) * 0.048, 0, 0.036);
 
     // Pins along actual bent & raked mast (luff u=0) + tack & outhaul clew on boom!
     const pins: PinConstraint[] = [];
@@ -334,19 +348,46 @@ export class SailPhysicsEngine {
       weight: 1.0,
     });
 
-    // Vertical leech tension tether from boom clew to v=0.68 leech (strictly >= 0.685 so it tensions twist cleanly without compressing cloth!)
+    // Stiff battened laminate structural twist envelope:
+    // On a real battened mainsail, rigid fiberglass battens + high-modulus laminate resist sideways "door-hinging"
+    // of the roach around the head-to-clew axis. Soft structural leech guides (strong when sheet/vang tight,
+    // soft when eased) keep the stiff mainsail foil crisp while still allowing full XPBD camber, backstay
+    // flattening, leech hook, luff wrinkles, and genuine luffing when detrimmed!
     const tethers: RopeTether[] = [];
-    const upperLeechIdx = this.mainSim.nodeIndex(MAIN_SIM_U, Math.round(MAIN_SIM_V * 0.68));
     const headPt = getMastPoint(rig, activeMaxT);
     const maxLeechSpan = Math.hypot(clewPos.x - headPt[0], clewPos.y - headPt[1], clewPos.z - headPt[2]);
-    tethers.push({
-      nodeIndex: upperLeechIdx,
-      ax: clewPos.x,
-      ay: clewPos.y + boomTopOffset,
-      az: clewPos.z,
-      maxLength: maxLeechSpan * lerp(0.76, 0.685, clamp(leechDownStrength, 0, 1)),
-      compliance: 0.0006,
-    });
+    for (const vFrac of [0.35, 0.60, 0.82]) {
+      const iv = Math.round(MAIN_SIM_V * vFrac);
+      const idx = this.mainSim.nodeIndex(MAIN_SIM_U, iv);
+      // Vertical leech tension tether to boom clew
+      tethers.push({
+        nodeIndex: idx,
+        ax: clewPos.x,
+        ay: clewPos.y + boomTopOffset,
+        az: clewPos.z,
+        maxLength: maxLeechSpan * (vFrac + lerp(0.055, 0.008, clamp(leechDownStrength, 0, 1))),
+        compliance: 0.00018,
+      });
+
+      // Soft structural batten-plane leech support (prevents roach hinging 45° sideways while preserving real physics!)
+      const mastT = lerp(BOAT_DIMS.gooseneckT, activeMaxT, vFrac);
+      const luff = getMastPoint(rig, mastT);
+      const roach = 0.56 * m.roachScale * Math.sin(Math.PI * Math.pow(vFrac, 0.78));
+      const chord = Math.max(0.28, baseFootHoriz * (1 - 0.84 * Math.pow(vFrac, 1.32)) + roach);
+      const targetYaw = m.boomAngleRad + lee * m.twistRad * Math.pow(vFrac, 1.15);
+      // Leech line hook offsets the trailing edge to windward!
+      const hookOffset = -lee * m.leechHook * chord * Math.sin(Math.PI * vFrac);
+      const gx = luff[0] + Math.sin(targetYaw) * chord + hookOffset;
+      const gy = luff[1] + boomTopOffset * (1 - vFrac) + boomRise * (1 - vFrac);
+      const gz = luff[2] + Math.cos(targetYaw) * chord;
+      pins.push({
+        nodeIndex: idx,
+        x: gx,
+        y: gy,
+        z: gz,
+        weight: lerp(0.14, 0.42, clamp(leechDownStrength, 0, 1)),
+      });
+    }
 
     // Per-particle collision against shrouds, swept spreaders, backstay, and boom top!
     this.mainSim.resolveCollision = (pos, i3, iu, iv, u, v) => {
@@ -409,7 +450,7 @@ export class SailPhysicsEngine {
       const hLen = Math.hypot(chX, chZ) || 1;
       const nx = (side * chZ) / hLen;
       const nz = (-side * chX) / hLen;
-      const depth = 0.125 * hLen * (1 - 0.16 * v * v);
+      const depth = 0.072 * hLen * (1 - 0.16 * v * v);
       const off = evalAirfoil(u, 0.40) * depth;
 
       return [
@@ -467,14 +508,14 @@ export class SailPhysicsEngine {
       });
     } else {
       // REAL 3D JIB SHEET ROPE TETHER from clew to actual Jib Car / Inhauler / Outhauler lead point!
-      // Length calibrated to the geometric distance between leadPoint and target clew so jibSheet=0.86 sheets close-hauled cleanly!
+      // Exact geometric length prevents over-shortening chord (keeps genoa crisp 11-14% depth instead of ballooning!)
       const lead = g.leadPointLocal;
       const nominalDist = Math.hypot(
         g.clewLocal[0] - lead[0],
         g.clewLocal[1] - lead[1],
         g.clewLocal[2] - lead[2]
       );
-      const sheetLen = Math.max(0.45, nominalDist * 0.94);
+      const sheetLen = Math.max(0.45, nominalDist * 1.0);
 
       tethers.push({
         nodeIndex: clewIdx,
@@ -482,8 +523,29 @@ export class SailPhysicsEngine {
         ay: lead[1],
         az: lead[2],
         maxLength: sheetLen,
-        compliance: 0.00015,
+        compliance: 0.00012,
       });
+
+      // Soft laminate leech stability guide (keeps medium-stiff genoa crisp without over-twisting or ballooning!)
+      const gHead = getForestayPoint(rig, maxStayT, phys.leewardSign);
+      for (const vFrac of [0.45, 0.75]) {
+        const iv = Math.round(GENOA_SIM_V * vFrac);
+        const luffPt = getForestayPoint(rig, vFrac * maxStayT, phys.leewardSign);
+        const baseX = lerp(g.clewLocal[0], gHead[0], Math.pow(vFrac, 0.96));
+        const baseY = lerp(g.clewLocal[1], gHead[1], Math.pow(vFrac, 0.96));
+        const baseZ = lerp(g.clewLocal[2], gHead[2], Math.pow(vFrac, 0.96));
+        const chX = baseX - luffPt[0];
+        const chZ = baseZ - luffPt[2];
+        const tw = side * g.twistRad * Math.pow(vFrac, 1.15);
+        const cosT = Math.cos(tw), sinT = Math.sin(tw);
+        pins.push({
+          nodeIndex: this.genoaSim.nodeIndex(GENOA_SIM_U, iv),
+          x: luffPt[0] + (chX * cosT + chZ * sinT),
+          y: baseY,
+          z: luffPt[2] + (-chX * sinT + chZ * cosT),
+          weight: lerp(0.08, 0.24, state.genoa.jibSheet),
+        });
+      }
 
       // Gentle lazy-sheet / car-angle directional assist only during tack/gybe crossover
       if (state.maneuver.active) {

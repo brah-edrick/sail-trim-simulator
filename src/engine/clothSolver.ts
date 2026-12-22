@@ -50,11 +50,15 @@ export interface ClothConfig {
   kind: SailKind;
   segU: number;               // Chordwise segments (luff -> leech)
   segV: number;               // Spanwise segments (foot -> head)
-  arealDensityKgM2: number;   // ~0.26 Dacron main, ~0.22 genoa, ~0.055 nylon kite
+  arealDensityKgM2: number;   // ~0.34 stiff Dacron/laminate main, ~0.24 genoa, ~0.065 nylon kite
+  velDamp: number;            // Material internal damping (stiff laminate ~0.955 vs flowing nylon ~0.990)
+  aeroLoadScale: number;      // Scales wind pressure vs membrane inertia for crisp vs flowing response
   warpCompliance: number;     // Vertical stretch compliance
   weftCompliance: number;     // Horizontal stretch compliance
   shearCompliance: number;    // Diagonal bias compliance
   bendCompliance: number;     // Out-of-plane cloth bending compliance
+  enableLra: boolean;         // Long-Range Attachment constraints (eliminates rubber stretch on stiff Main/Genoa!)
+  lraCompliance: number;      // LRA compliance (0 = inextensible laminate, higher = softer nylon)
   battenRows?: number[];      // Specific iv rows reinforced as stiff fiberglass battens (mainsail!)
   battenStartU?: number[];    // Starting u fraction for each batten (0 = full batten, 0.45 = partial)
   battenCompliance?: number;
@@ -114,6 +118,8 @@ export class SailClothSim {
   leechTapeScale = 1.0;
   luffTapeScale = 1.0;
   footTapeScale = 1.0;
+  /** Optional mid-sail horizontal flattening scale from mast bend (fractional backstay!) */
+  midChordFlatten = 0.0;
 
   // Optional custom per-particle collision callback resolved inside every XPBD substep
   resolveCollision?: (pos: Float32Array, idx3: number, iu: number, iv: number, u: number, v: number) => void;
@@ -330,7 +336,9 @@ export class SailClothSim {
           });
         }
 
-        // 2-hop bending resistance (horizontal battens & subtle cloth stiffness)
+        // 2-hop bending resistance (horizontal battens & material cloth stiffness)
+        // Stiff Dacron/laminate (main & genoa) resists both directions gently; nylon spinnaker buckles freely!
+        const stiffCloth = cfg.kind !== 'spinnaker';
         if (iu < this.segU - 1) {
           const j = i + 2;
           const r = dist(i, j);
@@ -341,8 +349,8 @@ export class SailClothSim {
             j,
             rest: r,
             baseRest: r,
-            compliance: isBatten ? (cfg.battenCompliance ?? 0.0002) : cfg.bendCompliance,
-            tensionOnly: !isBatten, // Battens hold roach smooth bilaterally!
+            compliance: isBatten ? (cfg.battenCompliance ?? 0.00005) : cfg.bendCompliance,
+            tensionOnly: !isBatten && !stiffCloth,
             tag: isBatten ? 4 : 0,
           });
         }
@@ -354,12 +362,106 @@ export class SailClothSim {
             j,
             rest: r,
             baseRest: r,
-            compliance: cfg.bendCompliance * 1.4,
-            tensionOnly: true,
+            compliance: cfg.bendCompliance * (stiffCloth ? 1.15 : 1.5),
+            tensionOnly: !stiffCloth,
             tag: 0,
           });
         }
       }
+    }
+
+    // 2. Long-Range Attachment (LRA) inextensibility constraints!
+    // Eliminates multi-hop Gauss-Seidel rubber stretch on stiff Mainsail & Genoa while keeping
+    // unilateral compression buckling (so luff wrinkles, backstay flattening & curl still work!)
+    if (cfg.enableLra) {
+      const iHead = this.nodeIndex(0, this.segV);
+      const iClew = this.nodeIndex(this.segU, 0);
+      const iTack = this.nodeIndex(0, 0);
+
+      for (let iv = 0; iv < this.rows; iv++) {
+        const iLuff = this.nodeIndex(0, iv);
+        // Horizontal chord inextensibility: every interior/leech node cannot stretch beyond its cut arc from luff!
+        for (let iu = 2; iu <= this.segU; iu++) {
+          const idx = this.nodeIndex(iu, iv);
+          const r = dist(iLuff, idx);
+          list.push({
+            i: iLuff,
+            j: idx,
+            rest: r,
+            baseRest: r,
+            compliance: cfg.lraCompliance,
+            tensionOnly: true,
+            tag: iv === 0 ? 3 : 0,
+          });
+        }
+
+        // Direct Leech-to-Clew & Leech-to-Head LRA: transmits boom/sheet/vang tension instantaneously up the leech!
+        if (iv > 0 && iv < this.segV) {
+          const iLeech = this.nodeIndex(this.segU, iv);
+          const rClew = dist(iClew, iLeech);
+          const rHead = dist(iHead, iLeech);
+          list.push({
+            i: iClew,
+            j: iLeech,
+            rest: rClew,
+            baseRest: rClew,
+            compliance: cfg.lraCompliance,
+            tensionOnly: true,
+            tag: 1, // Responds directly to mainsheet/vang/leechLine/jibCar!
+          });
+          list.push({
+            i: iHead,
+            j: iLeech,
+            rest: rHead,
+            baseRest: rHead,
+            compliance: cfg.lraCompliance,
+            tensionOnly: true,
+            tag: 1,
+          });
+        }
+      }
+
+      // Diagonal clew-to-luff load paths (real radial/miter load fibers in racing laminates!)
+      for (let iv = 2; iv < this.segV; iv += 2) {
+        const iLuff = this.nodeIndex(0, iv);
+        const r = dist(iClew, iLuff);
+        list.push({
+          i: iClew,
+          j: iLuff,
+          rest: r,
+          baseRest: r,
+          compliance: cfg.lraCompliance * 1.5,
+          tensionOnly: true,
+          tag: 0,
+        });
+      }
+      // Foot clew-to-tack LRA
+      const rFoot = dist(iTack, iClew);
+      list.push({
+        i: iTack,
+        j: iClew,
+        rest: rFoot,
+        baseRest: rFoot,
+        compliance: cfg.lraCompliance,
+        tensionOnly: true,
+        tag: 3,
+      });
+    } else if (cfg.kind === 'spinnaker') {
+      // Soft cloth-dimension LRA on spinnaker: keeps head-to-luff/leech SLU/SLE from over-stretching
+      // while leaving the nylon 100% supple, light, and free-flowing!
+      const iHead = this.nodeIndex(Math.floor(this.segU / 2), this.segV);
+      const iTack = this.nodeIndex(0, 0);
+      const iClew = this.nodeIndex(this.segU, 0);
+      for (let iv = 2; iv < this.segV - 1; iv += 2) {
+        const iLuff = this.nodeIndex(0, iv);
+        const iLeech = this.nodeIndex(this.segU, iv);
+        const rL = dist(iHead, iLuff) * 1.02;
+        const rT = dist(iHead, iLeech) * 1.02;
+        list.push({ i: iHead, j: iLuff, rest: rL, baseRest: rL, compliance: 0.0004, tensionOnly: true, tag: 0 });
+        list.push({ i: iHead, j: iLeech, rest: rT, baseRest: rT, compliance: 0.0004, tensionOnly: true, tag: 0 });
+      }
+      const rFoot = dist(iTack, iClew) * 1.03;
+      list.push({ i: iTack, j: iClew, rest: rFoot, baseRest: rFoot, compliance: 0.0004, tensionOnly: true, tag: 0 });
     }
 
     this.constraints = list;
@@ -403,12 +505,18 @@ export class SailClothSim {
     const invSubDt = 1.0 / subDt;
     const invSubDt2 = invSubDt * invSubDt;
 
-    // 1. Update dynamic rest lengths for control lines (leech line, halyard/cunningham, outhaul)
+    // 1. Update dynamic rest lengths for control lines (leech line, halyard/cunningham, outhaul, mast bend)
     for (let c = 0; c < this.constraints.length; c++) {
       const con = this.constraints[c];
       if (con.tag === 1) con.rest = con.baseRest * this.leechTapeScale;
       else if (con.tag === 2) con.rest = con.baseRest * this.luffTapeScale;
       else if (con.tag === 3) con.rest = con.baseRest * this.footTapeScale;
+      else if (con.tag === 0 && this.midChordFlatten > 0.001) {
+        const iv = (con.i / this.cols) | 0;
+        const vFrac = iv / this.segV;
+        const bendEnv = Math.sin(Math.PI * vFrac);
+        con.rest = con.baseRest * (1 - this.midChordFlatten * bendEnv);
+      }
     }
 
     // 2. Compute real 3D Aerodynamic Forces & Pressure Field across every triangle!
@@ -421,9 +529,10 @@ export class SailClothSim {
     }
 
     // 3. XPBD Substeps (predict -> solve constraints -> resolve rig collisions -> update velocity)
-    const gravity = -9.81;
-    // Slight velocity damping to suppress high-frequency numerical ringing while preserving organic flogging
-    const velDamp = this.kind === 'spinnaker' ? 0.992 : 0.988;
+    // Stiff Dacron/laminate has minimal gravity sag when hoisted & high internal damping;
+    // Ultralight nylon spinnaker is light, flowing, and visibly sags under gravity when deflated!
+    const gravity = this.kind === 'spinnaker' ? -9.81 : -4.2;
+    const velDamp = this.config.velDamp;
 
     for (let step = 0; step < substeps; step++) {
       // 3a. Symplectic Euler prediction
@@ -789,9 +898,10 @@ export class SailClothSim {
         flowState = 0;
       }
 
-      // Aerodynamic damping force opposes normal cloth velocity (prevents wild numerical bounce)
-      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(2.5, relSpd * 0.65);
-      const normalForceMag = q * area * cpPressure + dampForce;
+      // Aerodynamic damping force opposes normal cloth velocity (stronger on stiff laminate, lighter on flowing nylon)
+      const dampGain = this.kind === 'spinnaker' ? 0.65 : 1.45;
+      const dampForce = -clothVn * area * AIR_DENSITY * Math.max(2.5, relSpd * dampGain);
+      const normalForceMag = q * area * cpPressure * this.config.aeroLoadScale + dampForce;
 
       // Apply inflation force along local triangle outward normal (gives real 3D curved membrane tension!)
       // Blended slightly with strip chord normal for crisp airfoil lift stability

@@ -337,10 +337,10 @@ export function computeIdealTrim(
   const upwindness = clamp(1 - (absTwaDeg - 40) / 130, 0, 1);
   const reaching = clamp(1 - Math.abs(absTwaDeg - 95) / 55, 0, 1);
 
-  const mainSheet = clamp(lerp(0.08, 0.88, Math.pow(upwindness, 0.85)), 0.05, 0.94);
+  const mainSheet = clamp(lerp(0.08, 0.91, Math.pow(upwindness, 0.85)), 0.05, 0.95);
   const traveler =
     absTwaDeg < 55
-      ? lerp(0.35, -0.15, windFactor)
+      ? lerp(0.42, -0.05, windFactor)
       : absTwaDeg < 80
         ? lerp(-0.25, -0.65, (absTwaDeg - 55) / 25)
         : -0.95;
