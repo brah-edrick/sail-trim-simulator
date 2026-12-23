@@ -226,6 +226,12 @@ let latestPhys: PhysicsOutput | null = null;
 let latestLive: LiveSailTelemetry | null = null;
 
 let touchSteerDir: -1 | 0 | 1 = 0;
+const BASE_CAMERA_FOV = 44;
+let targetInsetBottomPx = 0;
+let targetInsetRightPx = 0;
+let smoothInsetBottomPx = 0;
+let smoothInsetRightPx = 0;
+let smoothFovDeg = BASE_CAMERA_FOV;
 
 // --- Initialize UI ---
 const ui = initUI(
@@ -240,6 +246,10 @@ const ui = initUI(
     onStateChanged: () => scheduleSaveSettings(),
     onTouchSteer: (dir) => {
       touchSteerDir = dir;
+    },
+    onViewportInsetChange: ({ bottomPx, rightPx }) => {
+      targetInsetBottomPx = bottomPx;
+      targetInsetRightPx = rightPx;
     },
     onGetDevExportJson: () => buildDevExportSnapshot(state, activeCameraPreset, latestPhys, latestLive),
     onImportDevJson: (jsonText) => {
@@ -384,6 +394,42 @@ function animate() {
     }
   }
   controls.update();
+
+  // 6b. Smoothly frame the 3D sailboat ABOVE (portrait) or BESIDE (landscape) open mobile drawers
+  // so trim controls never overlap the main boat view!
+  const insetAlpha = 1 - Math.exp(-dt * 9.5);
+  smoothInsetBottomPx += (targetInsetBottomPx - smoothInsetBottomPx) * insetAlpha;
+  smoothInsetRightPx += (targetInsetRightPx - smoothInsetRightPx) * insetAlpha;
+  if (Math.abs(smoothInsetBottomPx - targetInsetBottomPx) < 0.25) smoothInsetBottomPx = targetInsetBottomPx;
+  if (Math.abs(smoothInsetRightPx - targetInsetRightPx) < 0.25) smoothInsetRightPx = targetInsetRightPx;
+
+  const vw = Math.max(1, window.innerWidth);
+  const vh = Math.max(1, window.innerHeight);
+  let targetFov = BASE_CAMERA_FOV;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (smoothInsetBottomPx > 0.5) {
+    const topSafePx = 46;
+    offsetY = Math.max(0, (smoothInsetBottomPx - topSafePx) * 0.5);
+    const visFrac = Math.max(0.45, (vh - smoothInsetBottomPx - topSafePx) / vh);
+    targetFov = Math.min(60, BASE_CAMERA_FOV * Math.min(1.36, 0.72 / Math.min(0.72, visFrac)));
+  } else if (smoothInsetRightPx > 0.5) {
+    offsetX = smoothInsetRightPx * 0.5;
+    const visWFrac = Math.max(0.48, (vw - smoothInsetRightPx) / vw);
+    targetFov = Math.min(54, BASE_CAMERA_FOV * Math.min(1.22, 0.85 / Math.min(0.85, visWFrac)));
+  }
+
+  smoothFovDeg += (targetFov - smoothFovDeg) * insetAlpha;
+  if (Math.abs(smoothFovDeg - targetFov) < 0.03) smoothFovDeg = targetFov;
+
+  if (offsetX > 0.35 || offsetY > 0.35 || Math.abs(smoothFovDeg - BASE_CAMERA_FOV) > 0.04) {
+    camera.fov = smoothFovDeg;
+    camera.setViewOffset(vw, vh, offsetX, offsetY, vw, vh);
+  } else if (camera.view && camera.view.enabled) {
+    camera.fov = BASE_CAMERA_FOV;
+    camera.clearViewOffset();
+  }
 
   // 7. Sync HUD telemetry + live VSPARS draft scan
   latestPhys = phys;

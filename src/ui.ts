@@ -28,6 +28,7 @@ export interface UIActions {
   onStartManeuver: (type: 'tack' | 'gybe') => void;
   onStateChanged: () => void;
   onTouchSteer?: (dir: -1 | 0 | 1) => void;
+  onViewportInsetChange?: (insets: { bottomPx: number; rightPx: number }) => void;
   onGetDevExportJson: () => string;
   onImportDevJson: (jsonText: string) => { ok: boolean; cameraPreset: CameraPreset; error?: string };
 }
@@ -137,6 +138,84 @@ export function initUI(
   let hudOpen = !isMobile;
   let viewOpen = !isMobile;
 
+  // --- See-through Ghost Mode While Dragging Any Slider ---
+  let activeSlidingRow: HTMLElement | null = null;
+  let slideReleaseTimer: number | null = null;
+
+  function beginSliderGhost(row: HTMLElement) {
+    if (slideReleaseTimer !== null) {
+      window.clearTimeout(slideReleaseTimer);
+      slideReleaseTimer = null;
+    }
+    if (activeSlidingRow && activeSlidingRow !== row) {
+      activeSlidingRow.classList.remove('slider-active');
+    }
+    activeSlidingRow = row;
+    row.classList.add('slider-active');
+    controlPanelEl.classList.add('is-sliding');
+    appEl.classList.add('is-sliding');
+  }
+
+  function clearSliderGhostNow() {
+    if (slideReleaseTimer !== null) {
+      window.clearTimeout(slideReleaseTimer);
+      slideReleaseTimer = null;
+    }
+    if (activeSlidingRow) {
+      activeSlidingRow.classList.remove('slider-active');
+      activeSlidingRow = null;
+    }
+    controlPanelEl.classList.remove('is-sliding');
+    appEl.classList.remove('is-sliding');
+  }
+
+  function endSliderGhost(delayMs = 120) {
+    if (!activeSlidingRow) return;
+    if (slideReleaseTimer !== null) window.clearTimeout(slideReleaseTimer);
+    slideReleaseTimer = window.setTimeout(() => {
+      clearSliderGhostNow();
+    }, delayMs);
+  }
+
+  const onSliderStart = (e: Event) => {
+    const target = e.target as HTMLElement | null;
+    if (!target || !target.classList.contains('slider-input')) return;
+    const row = target.closest<HTMLElement>('.slider-row');
+    if (row) beginSliderGhost(row);
+  };
+  controlPanelEl.addEventListener('pointerdown', onSliderStart);
+  controlPanelEl.addEventListener('touchstart', onSliderStart, { passive: true });
+  controlPanelEl.addEventListener('input', onSliderStart);
+  controlPanelEl.addEventListener('change', () => endSliderGhost(110));
+  controlPanelEl.addEventListener('focusout', () => endSliderGhost(100));
+  window.addEventListener('pointerup', () => endSliderGhost(120));
+  window.addEventListener('pointercancel', () => endSliderGhost(80));
+  window.addEventListener('touchend', () => endSliderGhost(120), { passive: true });
+  window.addEventListener('touchcancel', () => endSliderGhost(80), { passive: true });
+
+  // Notify 3D camera of mobile sheet height/width so the boat cleanly frames outside the drawer
+  function notifyViewportInsets() {
+    if (!actions.onViewportInsetChange) return;
+    if (!isMobile) {
+      actions.onViewportInsetChange({ bottomPx: 0, rightPx: 0 });
+      return;
+    }
+    const isLandscapeDrawer = window.innerHeight <= 520 && window.innerWidth > window.innerHeight * 1.15;
+    if (controlsOpen) {
+      if (isLandscapeDrawer) {
+        actions.onViewportInsetChange({ bottomPx: 0, rightPx: Math.round(controlPanelEl.offsetWidth + 16) });
+      } else {
+        actions.onViewportInsetChange({ bottomPx: Math.round(controlPanelEl.offsetHeight + 68), rightPx: 0 });
+      }
+      return;
+    }
+    if (viewOpen) {
+      actions.onViewportInsetChange({ bottomPx: Math.round(hudBottomEl.offsetHeight + 68), rightPx: 0 });
+      return;
+    }
+    actions.onViewportInsetChange({ bottomPx: 0, rightPx: 0 });
+  }
+
   function applyDrawerState() {
     controlPanelEl.classList.toggle('dismissed', !controlsOpen);
     hudLeftEl.classList.toggle('dismissed', !hudOpen);
@@ -153,10 +232,18 @@ export function initUI(
     btnDockHud.setAttribute('aria-expanded', String(hudOpen));
 
     if (!controlsOpen) {
+      clearSliderGhostNow();
       hideKitePlanformPreview();
       setHighlight(null);
     }
+
+    notifyViewportInsets();
+    window.requestAnimationFrame(notifyViewportInsets);
   }
+
+  window.addEventListener('resize', () => {
+    window.requestAnimationFrame(notifyViewportInsets);
+  });
 
   function setControlsOpen(open: boolean) {
     controlsOpen = open;
@@ -196,13 +283,14 @@ export function initUI(
   btnDockView.addEventListener('click', () => setViewOpen(!viewOpen));
   btnDockHud.addEventListener('click', () => setHudOpen(!hudOpen));
 
-  // Swipe down on the mobile trim sheet grab header to dismiss smoothly
+  // Swipe down on the mobile trim sheet grab header to dismiss smoothly (portrait bottom sheet)
   let sheetTouchStartY: number | null = null;
   let sheetDragDy = 0;
   controlSheetHeader.addEventListener(
     'touchstart',
     (e) => {
-      if (!isMobile || e.touches.length !== 1) return;
+      const isLandscapeDrawer = window.innerHeight <= 520 && window.innerWidth > window.innerHeight * 1.15;
+      if (!isMobile || isLandscapeDrawer || e.touches.length !== 1) return;
       sheetTouchStartY = e.touches[0].clientY;
       sheetDragDy = 0;
       controlPanelEl.style.transition = 'none';
@@ -1159,6 +1247,10 @@ export function initUI(
       appendControlSlider(gsBody, 'gsHalyard', state.staysail.gsHalyard, (v) => (state.staysail.gsHalyard = v));
       appendControlSlider(gsBody, 'gsLead', state.staysail.gsLead, (v) => (state.staysail.gsLead = v));
       controlsScrollEl.appendChild(gsGroup);
+    }
+
+    if (isMobile && controlsOpen) {
+      window.requestAnimationFrame(notifyViewportInsets);
     }
   }
 
