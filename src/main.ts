@@ -27,7 +27,9 @@ import { initUI } from './ui';
 
 const container = document.getElementById('viewport')!;
 const state = createInitialState();
-let activeCameraPreset: CameraPreset = loadSavedSettings(state);
+loadSavedSettings(state);
+// Always start in the 3/4 Quarter view across desktop, tablet, and mobile viewports
+let activeCameraPreset: CameraPreset = 'quarter';
 
 let saveTimer: number | null = null;
 function scheduleSaveSettings() {
@@ -59,7 +61,7 @@ controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.maxPolarAngle = Math.PI * 0.495;
 controls.minDistance = 4.5;
-controls.maxDistance = 48;
+controls.maxDistance = 75;
 
 // Build modular 3D subsystems + real-time XPBD Sail Cloth & Wind Engine
 const env = createEnvironment(scene);
@@ -88,30 +90,54 @@ const camTransition: CamTarget = {
   lookAt: new THREE.Vector3(0, 5.2, 0),
 };
 
+const BASE_CAMERA_FOV = 44;
+let userManuallyOrbited = false;
+let lastWasSpinnaker =
+  state.foresail === 'asym' || state.foresail === 'sym' || state.foresail === 'asym_pole';
+
+function isSpinnakerActive(): boolean {
+  return state.foresail === 'asym' || state.foresail === 'sym' || state.foresail === 'asym_pole';
+}
+
 function setCameraPreset(preset: CameraPreset, instant = false) {
   const lee = state.signedTwaDeg >= 0 ? -1 : 1;
+  const hasSpin = isSpinnakerActive();
   let localPos: THREE.Vector3;
   let localLook: THREE.Vector3;
+  // Minimum horizontal & vertical half-spans (meters from lookAt) so the hull, masthead,
+  // and outermost forward/leeward edge of any hoisted spinnaker stay fully in frame!
+  let reqHalfW = 0;
+  let reqHalfH = 0;
 
   switch (preset) {
     case 'quarter':
-      localPos = new THREE.Vector3(lee * 14.5, 8.8, 13.5);
-      localLook = new THREE.Vector3(0, 5.4, -0.5);
+      localPos = new THREE.Vector3(lee * 16.5, 9.8, 15.5);
+      localLook = hasSpin
+        ? new THREE.Vector3(lee * 1.1, 5.7, -2.3)
+        : new THREE.Vector3(lee * 0.5, 5.5, -1.3);
+      reqHalfW = hasSpin ? 8.8 : 7.4;
+      reqHalfH = 8.4;
       break;
     case 'leech':
       // Classic sailmaker view looking straight up the leech & draft stripes from aft!
-      localPos = new THREE.Vector3(lee * 5.2, 4.2, 13.8);
-      localLook = new THREE.Vector3(lee * 0.8, 6.8, -0.8);
+      localPos = new THREE.Vector3(lee * 5.8, 4.5, hasSpin ? 16.8 : 14.2);
+      localLook = new THREE.Vector3(lee * (hasSpin ? 1.4 : 0.8), 6.8, -1.2);
+      reqHalfW = hasSpin ? 7.4 : 5.2;
+      reqHalfH = 8.2;
       break;
     case 'top':
       // Bird's-eye masthead view — best view in sailing to inspect draft stripes, camber & slot!
-      localPos = new THREE.Vector3(lee * 1.2, 27.5, 2.2);
-      localLook = new THREE.Vector3(0, 4.0, -0.8);
+      localPos = new THREE.Vector3(lee * 1.4, hasSpin ? 31.0 : 27.5, 2.0);
+      localLook = new THREE.Vector3(lee * (hasSpin ? 0.9 : 0.2), 4.0, hasSpin ? -2.2 : -1.0);
+      reqHalfW = hasSpin ? 7.6 : 5.8;
+      reqHalfH = hasSpin ? 8.8 : 6.8;
       break;
     case 'bow':
       // Looking aft from forward leeward bow at headsail/spinnaker entry & slot!
-      localPos = new THREE.Vector3(lee * 10.5, 6.2, -14.5);
-      localLook = new THREE.Vector3(0, 5.8, -0.5);
+      localPos = new THREE.Vector3(lee * (hasSpin ? 13.5 : 10.8), 6.6, hasSpin ? -18.5 : -14.8);
+      localLook = new THREE.Vector3(lee * (hasSpin ? 0.9 : 0.3), 5.8, hasSpin ? -2.0 : -0.8);
+      reqHalfW = hasSpin ? 8.6 : 6.8;
+      reqHalfH = 8.4;
       break;
     case 'helm':
       // Helmsman cockpit perspective looking forward at telltales & draft!
@@ -120,10 +146,31 @@ function setCameraPreset(preset: CameraPreset, instant = false) {
       break;
   }
 
+  // Fit distance cleanly to unobstructed viewport aspect ratio so the outermost spinnaker edge is never cropped
+  if (preset !== 'helm' && reqHalfW > 0 && reqHalfH > 0) {
+    const isDesktopLayout = window.innerWidth > 820 && window.innerHeight > 520;
+    const clearWidth = isDesktopLayout
+      ? Math.max(window.innerWidth * 0.48, window.innerWidth - 620)
+      : window.innerWidth;
+    const aspect = Math.max(0.38, clearWidth / Math.max(1, window.innerHeight));
+    const tanHalfFov = Math.tan(degToRad(BASE_CAMERA_FOV * 0.5));
+    const offset = localPos.clone().sub(localLook);
+    const baseDist = offset.length();
+    const minDistVert = reqHalfH / tanHalfFov;
+    const minDistHoriz = reqHalfW / (tanHalfFov * aspect);
+    const targetDist = Math.min(controls.maxDistance - 2, Math.max(baseDist, minDistVert, minDistHoriz));
+    if (targetDist > baseDist) {
+      offset.multiplyScalar(targetDist / baseDist);
+      localPos.copy(localLook).add(offset);
+    }
+  }
+
   // Rotate local camera coordinates by current boatHeadingRad around Y
   const rot = new THREE.Euler(0, state.boatHeadingRad, 0);
   localPos.applyEuler(rot);
   localLook.applyEuler(rot);
+
+  userManuallyOrbited = false;
 
   if (instant) {
     camera.position.copy(localPos);
@@ -140,6 +187,7 @@ function setCameraPreset(preset: CameraPreset, instant = false) {
 // Cancel smooth camera lerp immediately if user grabs OrbitControls
 controls.addEventListener('start', () => {
   camTransition.active = false;
+  userManuallyOrbited = true;
 });
 
 setCameraPreset(activeCameraPreset, true);
@@ -218,6 +266,13 @@ function stepManeuver(dt: number) {
 let latestPhys: PhysicsOutput | null = null;
 let latestLive: LiveSailTelemetry | null = null;
 
+let touchSteerDir: -1 | 0 | 1 = 0;
+let targetInsetBottomPx = 0;
+let targetInsetRightPx = 0;
+let smoothInsetBottomPx = 0;
+let smoothInsetRightPx = 0;
+let smoothFovDeg = BASE_CAMERA_FOV;
+
 // --- Initialize UI ---
 const ui = initUI(
   state,
@@ -228,7 +283,23 @@ const ui = initUI(
       scheduleSaveSettings();
     },
     onStartManeuver: (type) => startManeuver(type),
-    onStateChanged: () => scheduleSaveSettings(),
+    onStateChanged: () => {
+      const nowSpin = isSpinnakerActive();
+      if (nowSpin !== lastWasSpinnaker) {
+        lastWasSpinnaker = nowSpin;
+        if (!userManuallyOrbited && activeCameraPreset !== 'helm') {
+          setCameraPreset(activeCameraPreset, false);
+        }
+      }
+      scheduleSaveSettings();
+    },
+    onTouchSteer: (dir) => {
+      touchSteerDir = dir;
+    },
+    onViewportInsetChange: ({ bottomPx, rightPx }) => {
+      targetInsetBottomPx = bottomPx;
+      targetInsetRightPx = rightPx;
+    },
     onGetDevExportJson: () => buildDevExportSnapshot(state, activeCameraPreset, latestPhys, latestLive),
     onImportDevJson: (jsonText) => {
       const res = importDevSettingsJson(state, jsonText, activeCameraPreset);
@@ -248,6 +319,9 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  if (!userManuallyOrbited) {
+    setCameraPreset(activeCameraPreset, true);
+  }
 });
 
 // --- Keyboard Helm Steering (A = Turn Left/Port, D = Turn Right/Starboard) ---
@@ -277,6 +351,7 @@ window.addEventListener('keyup', (e) => {
 
 window.addEventListener('blur', () => {
   heldKeys.clear();
+  touchSteerDir = 0;
 });
 
 // --- Main Animation Loop ---
@@ -285,7 +360,8 @@ let elapsed = 0;
 let lastBoatSpeedKnots = 6.5;
 
 function stepBoatNavigation(dt: number) {
-  const rawSteer = (heldKeys.has('a') ? 1 : 0) - (heldKeys.has('d') ? 1 : 0);
+  const keySteer = (heldKeys.has('a') ? 1 : 0) - (heldKeys.has('d') ? 1 : 0);
+  const rawSteer = keySteer !== 0 ? keySteer : touchSteerDir;
   if (rawSteer !== 0 && state.maneuver.active) {
     // Manual helm input takes immediate control from automated Tack/Gybe
     state.maneuver.active = false;
@@ -370,6 +446,43 @@ function animate() {
     }
   }
   controls.update();
+
+  // 6b. Smoothly frame the 3D sailboat ABOVE (portrait) or BESIDE (landscape) open mobile drawers
+  // so trim controls never overlap the main boat view!
+  const insetAlpha = 1 - Math.exp(-dt * 9.5);
+  smoothInsetBottomPx += (targetInsetBottomPx - smoothInsetBottomPx) * insetAlpha;
+  smoothInsetRightPx += (targetInsetRightPx - smoothInsetRightPx) * insetAlpha;
+  if (Math.abs(smoothInsetBottomPx - targetInsetBottomPx) < 0.25) smoothInsetBottomPx = targetInsetBottomPx;
+  if (Math.abs(smoothInsetRightPx - targetInsetRightPx) < 0.25) smoothInsetRightPx = targetInsetRightPx;
+
+  const vw = Math.max(1, window.innerWidth);
+  const vh = Math.max(1, window.innerHeight);
+  let targetFov = BASE_CAMERA_FOV;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  if (smoothInsetBottomPx > 0.5) {
+    // Gentle upward nudge (~24% of bottom inset, capped at 11% of viewport height)
+    // so the boat clears the translucent sheet without jumping too high on screen
+    offsetY = Math.min(vh * 0.11, smoothInsetBottomPx * 0.24);
+    const visFrac = Math.max(0.5, (vh - smoothInsetBottomPx) / vh);
+    targetFov = Math.min(49, BASE_CAMERA_FOV + (1 - visFrac) * 10);
+  } else if (smoothInsetRightPx > 0.5) {
+    offsetX = Math.min(vw * 0.14, smoothInsetRightPx * 0.34);
+    const visWFrac = Math.max(0.54, (vw - smoothInsetRightPx) / vw);
+    targetFov = Math.min(48, BASE_CAMERA_FOV + (1 - visWFrac) * 8);
+  }
+
+  smoothFovDeg += (targetFov - smoothFovDeg) * insetAlpha;
+  if (Math.abs(smoothFovDeg - targetFov) < 0.03) smoothFovDeg = targetFov;
+
+  if (offsetX > 0.35 || offsetY > 0.35 || Math.abs(smoothFovDeg - BASE_CAMERA_FOV) > 0.04) {
+    camera.fov = smoothFovDeg;
+    camera.setViewOffset(vw, vh, offsetX, offsetY, vw, vh);
+  } else if (camera.view && camera.view.enabled) {
+    camera.fov = BASE_CAMERA_FOV;
+    camera.clearViewOffset();
+  }
 
   // 7. Sync HUD telemetry + live VSPARS draft scan
   latestPhys = phys;
