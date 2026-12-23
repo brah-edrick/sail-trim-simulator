@@ -13,6 +13,7 @@ import {
 import {
   ASYM_CUTS,
   AppState,
+  JIB_CUTS,
   KiteCutSpec,
   PhysicsOutput,
   RigState,
@@ -501,7 +502,8 @@ export class SailPhysicsEngine {
     // affecting ONLY the lower 45% of the active sail above the boom!
     const tethers: RopeTether[] = [];
     const maxLeechSpan = Math.hypot(clewPos.x - headPt[0], clewPos.y - headPt[1], clewPos.z - headPt[2]);
-    const baseLeechWeight = lerp(0.08, 0.28, clamp(leechDownStrength, 0, 1));
+    const mainLuffFade = clamp(1 - m.luffingAmount * 0.85, 0.08, 1);
+    const baseLeechWeight = lerp(0.08, 0.28, clamp(leechDownStrength, 0, 1)) * mainLuffFade;
     for (let iv = 1; iv < MAIN_SIM_V; iv++) {
       const vFrac = iv / MAIN_SIM_V;
       const vFull = lerp(reefCutV, 1.0, vFrac);
@@ -573,24 +575,26 @@ export class SailPhysicsEngine {
     tackChanged: boolean
   ): void {
     const g = phys.genoa;
+    const jibCut = JIB_CUTS[state.jibCut] ?? JIB_CUTS.J2;
     const rig = phys.rig;
     const side = g.sideSign;
-    const maxStayT = Math.max(0.58, 0.99 - g.headDrop / 12.2);
+    const baseHoistT = 0.99 * g.hoistScale;
+    const maxStayT = Math.max(0.45, baseHoistT - g.headDrop / 12.2);
 
-    // Quantize furl amount gently for cut rebuilds so furling shrinks the real cloth cleanly
+    // Quantize furl amount gently for cut rebuilds so furling & J1-J4 swaps rebuild real cloth cleanly
     const furlBucket = Math.round(g.furlAmount * 20);
-    const cutKey = `${rig.rigType}_${furlBucket}_${g.wingOnWingActive ? 'w' : 'n'}`;
+    const cutKey = `${rig.rigType}_${g.cutId}_${furlBucket}_${g.wingOnWingActive ? 'w' : 'n'}`;
 
     const evalCutShape = (u: number, v: number, useCurrent: boolean): [number, number, number] => {
       const refRig = useCurrent ? rig : { ...rig, forestaySag: 0.06 };
-      const stayT = v * (useCurrent ? maxStayT : 0.98);
+      const stayT = v * (useCurrent ? maxStayT : Math.max(0.45, 0.98 * g.hoistScale));
       const luff = getForestayPoint(refRig, stayT, phys.leewardSign);
-      const head = getForestayPoint(refRig, useCurrent ? maxStayT : 0.98, phys.leewardSign);
+      const head = getForestayPoint(refRig, useCurrent ? maxStayT : Math.max(0.45, 0.98 * g.hoistScale), phys.leewardSign);
       const clew = useCurrent
         ? g.clewLocal
         : [
             side * g.footLength * 0.32,
-            2.15 + g.furlAmount * 0.65,
+            2.15 + jibCut.clewHeightOffset + g.furlAmount * 0.65,
             BOAT_DIMS.forestayDeckZ + g.footLength * 0.92,
           ];
       const lx = lerp(clew[0], head[0], Math.pow(v, 0.96));
@@ -602,7 +606,8 @@ export class SailPhysicsEngine {
       const hLen = Math.hypot(chX, chZ) || 1;
       const nx = (side * chZ) / hLen;
       const nz = (-side * chX) / hLen;
-      const depth = 0.072 * hLen * (1 - 0.16 * v * v);
+      const cutDepthBase = clamp(0.072 + jibCut.camberDelta * 0.45, 0.048, 0.090);
+      const depth = cutDepthBase * hLen * (1 - 0.16 * v * v);
       const off = evalAirfoil(u, 0.40) * depth;
 
       return [
@@ -615,6 +620,8 @@ export class SailPhysicsEngine {
     let needWarmup = false;
     if (cutKey !== this.lastGenoaCutKey) {
       this.lastGenoaCutKey = cutKey;
+      // Apply real J1-J4 laminate weight (5.5 oz J1 .. 13.5 oz J4) + hanging clew sheet mass!
+      this.genoaSim.setMaterialWeights(jibCut.arealDensityKgM2, jibCut.clewSheetMassKg);
       this.genoaSim.buildFromCut((u, v) => evalCutShape(u, v, false), true);
       this.genoaSim.teleportToCut((u, v) => evalCutShape(u, v, true));
       needWarmup = true;
@@ -691,7 +698,8 @@ export class SailPhysicsEngine {
 
       // Smooth continuous laminate leech stability guide across all rows (no discrete tent-peg kinks!)
       const gHead = getForestayPoint(rig, maxStayT, phys.leewardSign);
-      const baseGenoaWeight = lerp(0.05, 0.16, state.genoa.jibSheet);
+      const baseGenoaWeight =
+        lerp(0.05, 0.16, state.genoa.jibSheet) * clamp(1 - g.luffingAmount * 0.88, 0.05, 1);
       for (let iv = 1; iv < GENOA_SIM_V; iv++) {
         const vFrac = iv / GENOA_SIM_V;
         const luffPt = getForestayPoint(rig, vFrac * maxStayT, phys.leewardSign);

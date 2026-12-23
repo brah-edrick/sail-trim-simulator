@@ -4,7 +4,102 @@ export type ForesailType = 'none' | 'genoa' | 'asym' | 'sym' | 'asym_pole';
 export type SpinnakerType = 'none' | 'asym' | 'sym' | 'asym_pole';
 export type AsymCutId = 'A1' | 'A2' | 'A3' | 'A4';
 export type SymCutId = 'S1' | 'S2' | 'S3' | 'S4';
+export type JibCutId = 'J1' | 'J2' | 'J3' | 'J4';
 export type MainReefLevel = 0 | 1 | 2 | 3;
+
+export interface JibCutSpec {
+  id: JibCutId;
+  label: string;
+  shortLabel: string;
+  lpLabel: string;
+  shortDesc: string;
+  clothWeightOz: number;     // Racing laminate weight in oz/yd² (5.5 light .. 13.5 heavy storm)
+  arealDensityKgM2: number;  // Physical areal mass (kg/m²)
+  clewSheetMassKg: number;   // Hanging clew hardware & sheet weight (kg)
+  footScale: number;         // Foot length multiplier relative to baseline J2 (1.00)
+  hoistFrac: number;         // Forestay hoist fraction (1.00 full .. 0.74 J4 storm)
+  clewHeightOffset: number;  // Clew elevation offset in meters (-0.32 deck-sweeper .. +0.76 high storm clew)
+  camberDelta: number;       // Built-in draft depth delta (+0.024 deep light air .. -0.036 flat storm)
+  areaScale: number;         // Relative sail area factor for polar & heeling moment
+  idealMinTws: number;
+  idealMaxTws: number;
+  accentColor: string;
+}
+
+export const JIB_CUTS: Record<JibCutId, JibCutSpec> = {
+  J1: {
+    id: 'J1',
+    label: 'J1 Light Genoa',
+    shortLabel: 'Light',
+    lpLabel: '150% / 118% LP',
+    shortDesc: '5.5 oz full-hoist deck-sweeping genoa — max light-air power (5–12 kt)',
+    clothWeightOz: 5.5,
+    arealDensityKgM2: 0.20,
+    clewSheetMassKg: 0.90,
+    footScale: 1.12,
+    hoistFrac: 1.00,
+    clewHeightOffset: -0.32,
+    camberDelta: 0.024,
+    areaScale: 1.14,
+    idealMinTws: 5,
+    idealMaxTws: 12,
+    accentColor: '#38bdf8',
+  },
+  J2: {
+    id: 'J2',
+    label: 'J2 Medium AP',
+    shortLabel: 'Med AP',
+    lpLabel: '135% / 108% LP',
+    shortDesc: '8.0 oz all-purpose overlapping headsail — balanced pointing & drive (10–18 kt)',
+    clothWeightOz: 8.0,
+    arealDensityKgM2: 0.28,
+    clewSheetMassKg: 1.15,
+    footScale: 1.00,
+    hoistFrac: 1.00,
+    clewHeightOffset: 0.0,
+    camberDelta: 0.0,
+    areaScale: 1.00,
+    idealMinTws: 10,
+    idealMaxTws: 18,
+    accentColor: '#10b981',
+  },
+  J3: {
+    id: 'J3',
+    label: 'J3 Heavy Blade',
+    shortLabel: 'Blade',
+    lpLabel: '98% Blade',
+    shortDesc: '10.5 oz flat non-overlapping blade — cuts heel & points high in fresh breeze (16–24 kt)',
+    clothWeightOz: 10.5,
+    arealDensityKgM2: 0.36,
+    clewSheetMassKg: 1.25,
+    footScale: 0.80,
+    hoistFrac: 0.92,
+    clewHeightOffset: 0.34,
+    camberDelta: -0.022,
+    areaScale: 0.78,
+    idealMinTws: 16,
+    idealMaxTws: 24,
+    accentColor: '#f59e0b',
+  },
+  J4: {
+    id: 'J4',
+    label: 'J4 Storm Jib',
+    shortLabel: 'Heavy',
+    lpLabel: '72% Heavy',
+    shortDesc: '13.5 oz compact high-clew heavy jib — low CE for control in 22–30+ kt',
+    clothWeightOz: 13.5,
+    arealDensityKgM2: 0.46,
+    clewSheetMassKg: 1.35,
+    footScale: 0.62,
+    hoistFrac: 0.74,
+    clewHeightOffset: 0.76,
+    camberDelta: -0.036,
+    areaScale: 0.54,
+    idealMinTws: 22,
+    idealMaxTws: 32,
+    accentColor: '#ef4444',
+  },
+};
 
 export interface KiteCutSpec {
   id: AsymCutId | SymCutId;
@@ -335,6 +430,7 @@ export interface AppState {
   mainReef: MainReefLevel;
   foresail: ForesailType;
   staysailUp: boolean;       // Optional Genoa Staysail (GS) hoisted inside foretriangle when a headsail/kite is up
+  jibCut: JibCutId;          // Headsail size J1 (Light) .. J4 (Heavy/Storm)
   asymCut: AsymCutId;
   symCut: SymCutId;
   wingOnWing: boolean;
@@ -416,6 +512,9 @@ export interface MainAeroState {
 
 export interface GenoaAeroState {
   active: boolean;
+  cutId: JibCutId;           // J1..J4 headsail size
+  hoistScale: number;        // Forestay hoist fraction (1.00 J1/J2, 0.92 J3, 0.74 J4)
+  areaScale: number;         // Relative area multiplier (1.14 J1 .. 0.54 J4)
   furlAmount: number;        // 0 = full, 1 = fully rolled onto forestay
   furlScale: number;         // 1 - furlAmount (visible sail exposure)
   sideSign: 1 | -1;          // Leeward normally, or windward when Wing-on-Wing!

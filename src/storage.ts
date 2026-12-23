@@ -7,6 +7,8 @@ import {
   AsymCutId,
   CameraPreset,
   ForesailType,
+  JIB_CUTS,
+  JibCutId,
   KiteHoistType,
   MainReefLevel,
   PhysicsOutput,
@@ -27,6 +29,7 @@ export interface PersistedSettings {
   mainReef: MainReefLevel;
   foresail: ForesailType;
   staysailUp: boolean;
+  jibCut: JibCutId;
   asymCut: AsymCutId;
   symCut: SymCutId;
   wingOnWing: boolean;
@@ -64,6 +67,7 @@ const KNOWN_SETTINGS_KEYS = new Set([
   'mainReef',
   'foresail',
   'staysailUp',
+  'jibCut',
   'asymCut',
   'symCut',
   'wingOnWing',
@@ -118,6 +122,7 @@ export function buildSettingsPayload(
     mainReef: state.mainReef,
     foresail: state.foresail,
     staysailUp: state.staysailUp,
+    jibCut: state.jibCut,
     asymCut: state.asymCut,
     symCut: state.symCut,
     wingOnWing: state.wingOnWing,
@@ -165,6 +170,9 @@ function applySettingsObject(
     state.mainUp = true;
   }
   state.staysailUp = boolOr(parsed.staysailUp, state.staysailUp) && state.foresail !== 'none';
+  if (parsed.jibCut && parsed.jibCut in JIB_CUTS) {
+    state.jibCut = parsed.jibCut as JibCutId;
+  }
   if (parsed.asymCut && parsed.asymCut in ASYM_CUTS) {
     state.asymCut = parsed.asymCut as AsymCutId;
   }

@@ -890,6 +890,11 @@ export class SailClothSim {
             this.oscEnergy[idx] = 0;
             continue;
           }
+          // Never suppress genuine aerodynamic luffing/flogging waves on Main/Genoa!
+          if (this.kind !== 'spinnaker' && this.vertexFlowState[idx] < -0.25) {
+            this.oscEnergy[idx] *= 0.65;
+            continue;
+          }
           const i3 = idx * 3;
           const vx = this.vel[i3], vy = this.vel[i3 + 1], vz = this.vel[i3 + 2];
           const pvx = this.prevFrameVel[i3], pvy = this.prevFrameVel[i3 + 1], pvz = this.prevFrameVel[i3 + 2];
@@ -1435,7 +1440,8 @@ export class SailClothSim {
           ? 0.72 + 0.56 * Math.sin(Math.PI * clamp(uMid, 0.02, 0.98))
           : 0.28 + 1.28 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), suctionExp));
 
-      const luffThresholdDeg = this.kind === 'spinnaker' ? 12.5 : 3.5;
+      const luffThresholdDeg =
+        this.kind === 'spinnaker' ? 12.5 : this.kind === 'genoa' ? 10.5 : 10.0;
       const stallThresholdDeg = this.kind === 'spinnaker' ? 58 : 28;
 
       // Smooth continuous aerodynamic pressure across attached / stall / luff / wake regimes
@@ -1458,18 +1464,46 @@ export class SailClothSim {
         baseCp *= 0.68;
       }
 
-      // Smooth luffing / negative-incidence blend (gradual transition over 6 deg instead of binary cliff!)
-      const luffBlend = clamp((luffThresholdDeg + 2.0 - chordAoADeg) / 6.0, 0, 1);
+      // Smooth luffing / negative-incidence blend (gradual transition over ~4.5 deg instead of binary cliff!)
+      // - Soft luff (pinching / slight header): inward reverse-camber luff bubble in forward 38% pulsing visibly!
+      // - Full luff (eased sheet / in irons): dramatic traveling S-wave flogging rolling luff -> leech!
+      const luffBlend = clamp(
+        (luffThresholdDeg + 1.8 - chordAoADeg) / (this.kind === 'spinnaker' ? 6.0 : 4.2),
+        0,
+        1
+      );
       if (luffBlend > 0.01) {
-        const deficit = clamp((luffThresholdDeg - chordAoADeg) / (this.kind === 'spinnaker' ? 18 : 11), 0, 1.4);
-        const luffEdgeMask = Math.pow(clamp(1 - uMid / 0.42, 0, 1), 1.3);
-        const midFlog = Math.sin(uMid * 9 - windCtx.timeSec * 9.5 + vMid * 4.5) * 0.24 * deficit;
-        const luffCp =
-          uMid < 0.38
-            ? -0.90 * deficit * luffEdgeMask + midFlog * 0.35
-            : Math.max(-0.18, 0.35 * (1 - deficit * 0.75) * airfoilSuction + midFlog);
-        baseCp = lerp(baseCp, luffCp, luffBlend);
-        if (luffBlend > 0.45 && (uMid < 0.38 || deficit > 0.65)) {
+        const deficit = clamp(
+          (luffThresholdDeg + 1.2 - chordAoADeg) / (this.kind === 'spinnaker' ? 18 : 9.0),
+          0,
+          1.45
+        );
+        const luffEdgeMask = Math.pow(clamp(1 - uMid / 0.44, 0, 1), 1.25);
+        if (this.kind === 'spinnaker') {
+          const midFlog = Math.sin(uMid * 9 - windCtx.timeSec * 9.5 + vMid * 4.5) * 0.24 * deficit;
+          const luffCp =
+            uMid < 0.38
+              ? -0.90 * deficit * luffEdgeMask + midFlog * 0.35
+              : Math.max(-0.18, 0.35 * (1 - deficit * 0.75) * airfoilSuction + midFlog);
+          baseCp = lerp(baseCp, luffCp, luffBlend);
+        } else {
+          // Real traveling cloth wave propagating aft at ~11 rad/s (faster in strong breeze) + inward luff bubble!
+          const waveFreq = 9.5 + clamp(relSpd * 0.45, 0, 6.0);
+          const travelWave = Math.sin(uMid * 10.5 - windCtx.timeSec * waveFreq + vMid * 3.8);
+          const secondHarm = 0.35 * Math.sin(uMid * 18.0 - windCtx.timeSec * (waveFreq * 1.45) - vMid * 2.4);
+          const flogAmp = (1.35 + 1.45 * clamp(deficit, 0, 1.2)) * (0.45 + 0.55 * uMid);
+          const flogOsc = (travelWave + secondHarm) * flogAmp * clamp(deficit, 0.25, 1.35);
+          // Distinct inward reverse-camber bubble near the luff when pinching/luffing!
+          const bubbleInward = -1.55 * deficit * luffEdgeMask;
+          // Full flog (>0.55 deficit) drops aft lift to zero & flogs full chord; soft pinch keeps aft partially filled
+          const aftResidual = 0.28 * clamp(1 - deficit * 1.15, 0, 1) * airfoilSuction;
+          const luffCp =
+            uMid < 0.38
+              ? bubbleInward + flogOsc * 0.75
+              : aftResidual + flogOsc;
+          baseCp = lerp(baseCp, luffCp, luffBlend);
+        }
+        if (luffBlend > 0.42 && (uMid < 0.40 || deficit > 0.52)) {
           flowState = -1;
         }
       }
@@ -1618,8 +1652,15 @@ export class SailClothSim {
           : 1.0;
       // Attached/flying spinnakers get solid linear aerodynamic damping (min 1.15 -> zero bobbling!),
       // while collapsing/deflated kites drop to 0.24 + quadratic drag so real gravity drops them briskly!
-      const minLinearSpd = this.kind === 'spinnaker' ? lerp(0.24, 1.02, spinAttachDamp) : 2.6;
-      const linAeroDamp = Math.max(minLinearSpd, dampSpd * effDampGain * spinAttachDamp);
+      const minLinearSpd =
+        this.kind === 'spinnaker'
+          ? lerp(0.24, 1.02, spinAttachDamp)
+          : lerp(2.6, 0.45, luffBlend);
+      const aeroDampScale =
+        this.kind === 'spinnaker'
+          ? spinAttachDamp
+          : lerp(1.0, 0.32, luffBlend);
+      const linAeroDamp = Math.max(minLinearSpd, dampSpd * effDampGain * aeroDampScale);
       const quadBluffDamp = Math.abs(clothVn) * (this.kind === 'spinnaker' ? 0.68 : 0.85);
       const dampForce =
         -clothVn * area * AIR_DENSITY * (linAeroDamp + quadBluffDamp) * headCalm;

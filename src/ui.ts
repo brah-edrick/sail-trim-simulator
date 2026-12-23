@@ -10,6 +10,8 @@ import {
   CameraPreset,
   ControlLineId,
   ForesailType,
+  JIB_CUTS,
+  JibCutId,
   KiteCutSpec,
   KiteHoistType,
   MainReefLevel,
@@ -775,6 +777,38 @@ export function initUI(
         'Genoa / Headsail Controls'
       );
 
+      // J1–J4 Headsail Size Selector (Light Genoa -> Heavy Storm Jib)
+      const activeJib = JIB_CUTS[state.jibCut] ?? JIB_CUTS.J2;
+      const jibCutRow = document.createElement('div');
+      jibCutRow.className = 'cut-selector-block';
+      jibCutRow.innerHTML = `
+        <div class="sub-row-header">
+          <span class="sub-row-label">Headsail Size (J1–J4)</span>
+          <span class="sub-row-hint">${activeJib.clothWeightOz} oz • ${activeJib.lpLabel}</span>
+        </div>
+        <div class="cut-grid">
+          ${(['J1', 'J2', 'J3', 'J4'] as JibCutId[])
+            .map((cid) => {
+              const c = JIB_CUTS[cid];
+              return `<button class="cut-btn ${state.jibCut === cid ? 'active' : ''}" data-jib-cut="${cid}" title="${c.shortDesc}">
+                <span class="cut-swatch" style="background:${c.accentColor}"></span>
+                <span class="cut-id">${cid}</span>
+                <span class="cut-sub">${c.shortLabel}</span>
+              </button>`;
+            })
+            .join('')}
+        </div>
+        <div class="cut-caption">${activeJib.shortDesc}</div>
+      `;
+      jibCutRow.querySelectorAll<HTMLButtonElement>('[data-jib-cut]').forEach((b) => {
+        b.addEventListener('click', () => {
+          state.jibCut = b.dataset.jibCut as JibCutId;
+          rebuildControls();
+          actions.onStateChanged();
+        });
+      });
+      genoaBody.appendChild(jibCutRow);
+
       appendControlSlider(genoaBody, 'genoaFurler', state.genoa.furlAmount, (v) => (state.genoa.furlAmount = v));
       appendControlSlider(genoaBody, 'jibSheet', state.genoa.jibSheet, (v) => (state.genoa.jibSheet = v));
       appendControlSlider(genoaBody, 'jibCar', state.genoa.jibCar, (v) => (state.genoa.jibCar = v));
@@ -1115,11 +1149,11 @@ export function initUI(
       } else if ((hlGroup === 'spinnaker' || (!phys.main.active && phys.spinnaker.active)) && live.spinProfiles.length) {
         renderVsparsScan(`${phys.spinnaker.cutId} Kite`, live.spinProfiles);
       } else if ((hlGroup === 'genoa' || (!phys.main.active && phys.genoa.active)) && live.genoaProfiles.length) {
-        renderVsparsScan('Genoa', live.genoaProfiles);
+        renderVsparsScan(`${phys.genoa.cutId} Headsail`, live.genoaProfiles);
       } else if (live.mainProfiles.length) {
         renderVsparsScan('Mainsail', live.mainProfiles);
       } else if (live.genoaProfiles.length) {
-        renderVsparsScan('Genoa', live.genoaProfiles);
+        renderVsparsScan(`${phys.genoa.cutId} Headsail`, live.genoaProfiles);
       } else if (live.spinProfiles.length) {
         renderVsparsScan(`${phys.spinnaker.cutId} Kite`, live.spinProfiles);
       }
@@ -1160,7 +1194,7 @@ export function initUI(
         const furlTag = phys.genoa.furlAmount > 0.02 ? `Furled ${Math.round(phys.genoa.furlAmount * 100)}% • ` : '';
         return {
           ...d,
-          metrics: `${furlTag}Depth ${mid.depthPct.toFixed(1)}% @ ${mid.draftPosPct.toFixed(0)}% • Twist ${tw.toFixed(0)}°`,
+          metrics: `${phys.genoa.cutId} • ${furlTag}Depth ${mid.depthPct.toFixed(1)}% @ ${mid.draftPosPct.toFixed(0)}% • Twist ${tw.toFixed(0)}°`,
         };
       }
       if (d.sail === 'Genoa Staysail (GS)' && live.staysailProfiles.length >= 3) {

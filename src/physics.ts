@@ -10,6 +10,7 @@ import {
   AppState,
   ForesailType,
   GenoaAeroState,
+  JIB_CUTS,
   KiteCutSpec,
   MainAeroState,
   MainReefLevel,
@@ -584,6 +585,7 @@ export function createInitialState(): AppState {
     mainReef: 0,
     foresail,
     staysailUp: false,
+    jibCut: 'J2',
     asymCut: 'A2',
     symCut: 'S2',
     wingOnWing: false,
@@ -875,9 +877,9 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     leewardSign
   );
 
-  // 4. Combine efficiency & kinematics (accounting for reefs, genoa furler, GS staysail, and snuffer sock!)
+  // 4. Combine efficiency & kinematics (accounting for reefs, J1-J4 headsail size, genoa furler, GS staysail, and snuffer sock!)
   const mainAreaMult = main.active ? main.hoistScale * main.footScale : 0;
-  const genoaAreaMult = genoa.active ? Math.pow(genoa.furlScale, 1.15) : 0;
+  const genoaAreaMult = genoa.active ? Math.pow(genoa.furlScale, 1.15) * genoa.areaScale : 0;
   const spinOpenFrac = spinnaker.active ? clamp(1 - spinnaker.snufferSock, 0, 1) : 0;
   const spinAreaMult = spinnaker.active ? spinOpenFrac * spinnaker.areaScale : 0;
   const gsAreaMult = staysail.active ? 0.34 : 0;
@@ -957,7 +959,8 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     const genoaLat = wingOnWingActive
       ? -0.32
       : Math.cos(degToRad(clamp(genoa.sheetingAngleDeg, 8, 86))) * liftDriveDecay;
-    const genoaAreaCE = (isFractional ? 0.40 : 0.50) * genoaAreaMult;
+    // Center of effort drops meaningfully on smaller, lower-hoist J3/J4 headsails!
+    const genoaAreaCE = (isFractional ? 0.40 : 0.50) * genoaAreaMult * Math.pow(genoa.hoistScale, 0.70);
     const genoaPower =
       clamp(1 - genoa.luffingAmount * 0.92, 0.06, 1.0) *
       (1 - genoa.stallAmount * 0.45) *
@@ -1302,12 +1305,13 @@ function solveGenoa(
   main: MainAeroState
 ): GenoaAeroState {
   const g = state.genoa;
+  const cut = JIB_CUTS[state.jibCut] ?? JIB_CUTS.J2;
   const furlAmount = clamp(g.furlAmount, 0, 1);
   const furlScale = clamp(1 - furlAmount, 0, 1);
   // When Wing-on-Wing is active (and genoa is not fully furled), genoa flies on WINDWARD side!
   const sideSign: 1 | -1 = wingOnWingActive && furlScale > 0.1 ? tackSign : leewardSign;
-  // Masthead sloop carries a larger overlapping genoa (145%); fractional carries a trimmer ~115% jib/genoa
-  const baseFootLength = rig.rigType === 'masthead' ? 6.15 : 5.15;
+  // Masthead sloop carries a larger overlapping genoa; J1-J4 scales foot, hoist, clew height & built-in camber!
+  const baseFootLength = (rig.rigType === 'masthead' ? 6.15 : 5.15) * cut.footScale;
   const footLength = Math.max(0.15, baseFootLength * furlScale);
 
   const carZ = lerp(BOAT_DIMS.jibTrackAftZ, BOAT_DIMS.jibTrackFwdZ, g.jibCar);
@@ -1386,9 +1390,14 @@ function solveGenoa(
     }
 
     const clewHeight = clamp(
-      2.10 + furlAmount * 0.72 - (g.jibCar - 0.5) * 0.65 + (1 - g.jibSheet) * 0.65 + (g.useOuthauler ? g.outhauler * 0.25 : 0),
-      1.55,
-      3.45
+      2.10 +
+        cut.clewHeightOffset +
+        furlAmount * 0.72 -
+        (g.jibCar - 0.5) * 0.65 +
+        (1 - g.jibSheet) * 0.65 +
+        (g.useOuthauler ? g.outhauler * 0.25 : 0),
+      1.45,
+      3.85
     );
     const angleRad = degToRad(sheetAngleDeg);
     const tackZ = BOAT_DIMS.forestayDeckZ;
@@ -1406,10 +1415,10 @@ function solveGenoa(
 
   const sagCamberBoost = rig.forestaySag * 0.16;
   const camberDepth = clamp(
-    (0.112 + sagCamberBoost + (g.jibCar - 0.5) * 0.045 - g.jibHalyard * 0.015 + (wingOnWingActive ? 0.045 : 0)) *
+    (0.112 + cut.camberDelta + sagCamberBoost + (g.jibCar - 0.5) * 0.045 - g.jibHalyard * 0.015 + (wingOnWingActive ? 0.045 : 0)) *
       (1 - blanketing * 0.55),
-    0.045,
-    0.23
+    0.042,
+    0.24
   );
 
   const luffTension = clamp(g.jibHalyard * 0.72 + g.jibCunningham * 0.38, 0, 1.05);
@@ -1498,6 +1507,9 @@ function solveGenoa(
 
   return {
     active,
+    cutId: cut.id,
+    hoistScale: cut.hoistFrac,
+    areaScale: cut.areaScale,
     furlAmount,
     furlScale,
     sideSign,
@@ -2039,10 +2051,16 @@ function buildDiagnostics(
     } else if (state.genoa.useInhauler && state.genoa.inhauler > 0.72 && absAwaDeg > 48) {
       status = 'warning';
       summary = 'Inhauler choking slot — ease inhauler off the wind';
+    } else if (genoa.cutId === 'J1' && effectiveTwsKnots > 17) {
+      status = 'warning';
+      summary = 'J1 Light overpowered in fresh breeze — change down to J2/J3';
+    } else if (genoa.cutId === 'J4' && effectiveTwsKnots < 13) {
+      status = 'warning';
+      summary = 'J4 Heavy underpowered in light/med air — switch up to J1/J2';
     }
 
     const furlTag = genoa.furlAmount > 0.02 ? `Furled ${Math.round(genoa.furlAmount * 100)}% • ` : '';
-    const metrics = `${furlTag}Depth ${(genoa.camberDepth * 100).toFixed(1)}% @ ${(genoa.draftPos * 100).toFixed(0)}% • Twist ${radToDeg(genoa.twistRad).toFixed(0)}°`;
+    const metrics = `${genoa.cutId} • ${furlTag}Depth ${(genoa.camberDepth * 100).toFixed(1)}% @ ${(genoa.draftPos * 100).toFixed(0)}% • Twist ${radToDeg(genoa.twistRad).toFixed(0)}°`;
     list.push({ sail: 'Genoa', status, summary, metrics });
   }
 
