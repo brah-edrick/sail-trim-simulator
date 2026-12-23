@@ -961,6 +961,9 @@ export function initUI(
       if (caps.spinnaker === 'sym' || caps.spinnaker === 'asym_pole') {
         appendControlSlider(spinBody, 'spinTwingGuy', state.spinnaker.spinTwingGuy, (v) => (state.spinnaker.spinTwingGuy = v));
         appendControlSlider(spinBody, 'poleToppingLift', state.spinnaker.poleToppingLift, (v) => (state.spinnaker.poleToppingLift = v));
+        if (caps.spinnaker === 'sym') {
+          appendControlSlider(spinBody, 'poleDownhaul', state.spinnaker.poleDownhaul, (v) => (state.spinnaker.poleDownhaul = v));
+        }
         appendControlSlider(spinBody, 'poleCar', state.spinnaker.poleCar, (v) => (state.spinnaker.poleCar = v));
       }
 
@@ -1009,6 +1012,7 @@ export function initUI(
       spinTwingSheet: state.spinnaker.spinTwingSheet,
       spinTwingGuy: state.spinnaker.spinTwingGuy,
       poleToppingLift: state.spinnaker.poleToppingLift,
+      poleDownhaul: state.spinnaker.poleDownhaul,
       poleCar: state.spinnaker.poleCar,
       gsSheet: state.staysail.gsSheet,
       gsHalyard: state.staysail.gsHalyard,

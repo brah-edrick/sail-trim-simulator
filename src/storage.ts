@@ -231,6 +231,7 @@ function applySettingsObject(
     state.spinnaker.spinTwingSheet = numOr(sp.spinTwingSheet, state.spinnaker.spinTwingSheet, 0, 1);
     state.spinnaker.spinTwingGuy = numOr(sp.spinTwingGuy, state.spinnaker.spinTwingGuy, 0, 1);
     state.spinnaker.poleToppingLift = numOr(sp.poleToppingLift, state.spinnaker.poleToppingLift, 0, 1);
+    state.spinnaker.poleDownhaul = numOr(sp.poleDownhaul, state.spinnaker.poleDownhaul, 0, 1);
     state.spinnaker.poleCar = numOr(sp.poleCar, state.spinnaker.poleCar, 0, 1);
   }
 

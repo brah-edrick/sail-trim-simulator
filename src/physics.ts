@@ -634,7 +634,14 @@ export function computeIdealTrim(
         ? clamp(lerp(0.38, 0.68, spinTwaNorm) + windFactor * 0.12, 0.26, 0.84)
         : clamp(lerp(0.24, 0.66, spinTwaNorm) + windFactor * 0.14, 0.14, 0.84);
   const spinTwingGuy = clamp(0.62 + spinTwaNorm * 0.30, 0.52, 0.95);
-  const poleToppingLift = clamp(lerp(0.40, 0.64, spinTwaNorm), 0.34, 0.72);
+  const poleToppingLift =
+    foresail === 'sym'
+      ? clamp(lerp(0.50, 0.74, spinTwaNorm), 0.44, 0.80)
+      : clamp(lerp(0.40, 0.64, spinTwaNorm), 0.34, 0.72);
+  const poleDownhaul =
+    foresail === 'sym'
+      ? clamp(lerp(0.36, 0.56, spinTwaNorm) + windFactor * 0.14, 0.28, 0.82)
+      : 0.4;
   const poleCar = clamp(lerp(0.38, 0.64, spinTwaNorm), 0.32, 0.72);
 
   // 5. Genoa Staysail (GS): Exact closed-form inversion of solveStaysail's footAngle(s) + 0.5*twistDeg(s)
@@ -686,6 +693,7 @@ export function computeIdealTrim(
       spinTwingSheet,
       spinTwingGuy,
       poleToppingLift,
+      poleDownhaul,
       poleCar,
     },
     staysail: {
@@ -864,10 +872,17 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   let poleSideSign: number = tackSign; // windward side
   let poleDetached = false;
 
-  // Base pole elevation set by Topping Lift, then pulled DOWN by Tack Line (asym_pole) & Guy/Twing if topping lift allows!
+  // Base pole elevation set by Topping Lift, then pulled DOWN by:
+  // - Dedicated Pole Downhaul (foreguy) on Symmetrical Spinnaker (resisted by Topping Lift)
+  // - Tack Line running through pole jaws on Asym-on-Pole (resisted by Topping Lift)
+  // - Afterguy & Guy Twing pull
   const toppingLiftPitchRad = lerp(degToRad(-8), degToRad(26), state.spinnaker.poleToppingLift);
-  // High topping lift resists downward yank; eased topping lift lets tack line / guy yank the pole steeply down!
+  // High topping lift resists downward yank; eased topping lift lets downhaul / tack line / guy yank the pole steeply down!
   const liftSlackFactor = lerp(1.0, 0.22, state.spinnaker.poleToppingLift);
+  const symDownhaulRad =
+    caps.spinnaker === 'sym'
+      ? state.spinnaker.poleDownhaul * degToRad(24) * liftSlackFactor
+      : 0;
   const tackDownhaulRad =
     caps.spinnaker === 'asym_pole'
       ? state.spinnaker.spinTackLine * degToRad(24) * liftSlackFactor
@@ -907,7 +922,7 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     clamp((BOAT_DIMS.forestayDeckY + 0.26 - mastAtPolePre[1]) / BOAT_DIMS.poleLength, -0.55, 0.05)
   );
   let polePitchRad = clamp(
-    toppingLiftPitchRad - tackDownhaulRad - guyDownhaulRad,
+    toppingLiftPitchRad - symDownhaulRad - tackDownhaulRad - guyDownhaulRad,
     minDeckSafePitch,
     degToRad(28)
   );
@@ -2018,10 +2033,17 @@ function solveSpinnaker(
     lerp(clewPreSock[2], sockFootZ + 0.12, snufferCollapse),
   ];
 
-  // Roll oscillation (death-roll tendency deep downwind when twings are off!)
+  // Roll oscillation (death-roll tendency deep downwind when twings & sym pole downhaul are off!)
   const rollOscillation =
     active && absTwaDeg > 135 && openFrac > 0.2
-      ? clamp(((absTwaDeg - 135) / 40) * (1 - sp.spinTwingSheet * 0.72) * (1 - sp.spinTwingGuy * 0.25), 0, 1) *
+      ? clamp(
+          ((absTwaDeg - 135) / 40) *
+            (1 - sp.spinTwingSheet * 0.72) *
+            (1 - sp.spinTwingGuy * 0.22) *
+            (1 - (isSym ? sp.poleDownhaul * 0.28 : 0)),
+          0,
+          1
+        ) *
         Math.sin(timeSec * 2.1) *
         (1 - collapseAmount * 0.6)
       : 0;
@@ -2447,6 +2469,7 @@ export function stepAutoTrim(
   state.spinnaker.spinTwingSheet = lerp(state.spinnaker.spinTwingSheet, ideal.spinnaker.spinTwingSheet, a);
   state.spinnaker.spinTwingGuy = lerp(state.spinnaker.spinTwingGuy, ideal.spinnaker.spinTwingGuy, a);
   state.spinnaker.poleToppingLift = lerp(state.spinnaker.poleToppingLift, ideal.spinnaker.poleToppingLift, a);
+  state.spinnaker.poleDownhaul = lerp(state.spinnaker.poleDownhaul, ideal.spinnaker.poleDownhaul, a);
   state.spinnaker.poleCar = lerp(state.spinnaker.poleCar, ideal.spinnaker.poleCar, a);
 
   // Genoa Staysail (GS)

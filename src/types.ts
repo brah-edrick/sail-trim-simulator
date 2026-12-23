@@ -336,6 +336,7 @@ export type ControlLineId =
   | 'spinTwingSheet'
   | 'spinTwingGuy'
   | 'poleToppingLift'
+  | 'poleDownhaul'
   | 'poleCar'
   // Genoa Staysail (GS)
   | 'gsSheet'
@@ -376,6 +377,7 @@ export interface SpinnakerControls {
   spinTwingSheet: number;  // 0 = off/high, 1 = pulled down to deck
   spinTwingGuy: number;    // 0 = off/high, 1 = pulled down to deck
   poleToppingLift: number; // 0 = low outer pole end, 0.5 = level, 1 = high outer pole end
+  poleDownhaul: number;    // 0 = slack, 1 = tight downhaul/foreguy (symmetrical spinnaker pole only)
   poleCar: number;         // 0 = low on mast, 0.5 = mid, 1 = high on mast
 }
 
@@ -995,13 +997,13 @@ export const CONTROL_METADATA: Record<ControlLineId, SliderMeta> = {
   spinTwingGuy: {
     id: 'spinTwingGuy',
     group: 'spinnaker',
-    label: 'Guy Twing / Foreguy',
+    label: 'Guy Twing / Tweaker',
     min: 0,
     max: 1,
     step: 0.01,
     leftLabel: 'Off',
     rightLabel: 'Down (Locked)',
-    effectHint: 'Holds the afterguy down to deck to stabilize the spinnaker pole and prevent skying.',
+    effectHint: 'Pulls the afterguy down toward the midship rail to widen the sheeting base and damp pole bounce.',
     color: '#f472b6',
   },
   poleToppingLift: {
@@ -1015,6 +1017,18 @@ export const CONTROL_METADATA: Record<ControlLineId, SliderMeta> = {
     rightLabel: 'High Tip',
     effectHint: 'Raises or lowers outer pole tip to level the clews and open/close the luff shoulders.',
     color: '#facc15',
+  },
+  poleDownhaul: {
+    id: 'poleDownhaul',
+    group: 'spinnaker',
+    label: 'Pole Downhaul',
+    min: 0,
+    max: 1,
+    step: 0.01,
+    leftLabel: 'Eased',
+    rightLabel: 'Tight (Down)',
+    effectHint: 'Pulls the outer spinnaker pole down against the topping lift to stop pole skying and stabilize downwind roll.',
+    color: '#fb7185',
   },
   poleCar: {
     id: 'poleCar',

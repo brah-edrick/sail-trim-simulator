@@ -610,6 +610,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
   registerLine('spinTwingSheet', 7, 0.017);
   registerLine('spinTwingGuy', 7, 0.017);
   registerLine('poleToppingLift', 14, 0.018);
+  registerLine('poleDownhaul', 14, 0.018);
   registerLine('poleCar', 6, 0.018);
 
   // Genoa Staysail (GS) lines
@@ -1224,6 +1225,34 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
       emit('poleToppingLift', true, liftSpan);
     } else {
       emit('poleToppingLift', false, []);
+    }
+
+    // Pole Downhaul (Foreguy): Symmetric Spinnaker ONLY!
+    // Runs from foredeck mast-base organizer -> centerline foredeck padeye block -> outer pole tip,
+    // staying cleanly clear of forestay, GS staysail, mast, shrouds, and boom!
+    if (spinOn && phys.spinnaker.type === 'sym') {
+      const downhaulPadeye: [number, number, number] = [0, BOAT_DIMS.deckY + 0.14, -2.45];
+      const downhaulLead: [number, number, number] = [wind * 0.18, BOAT_DIMS.deckY + 0.11, BOAT_DIMS.mastBaseZ - 0.12];
+      const downSpan = routeClearSpan(
+        downhaulPadeye,
+        rig.poleTipLocal,
+        13,
+        0,
+        {
+          avoidMast: true,
+          avoidBoom: true,
+          avoidMainsail: true,
+          avoidGS: true,
+          avoidRigging: true,
+          avoidForestay: true,
+          preferredSide: wind,
+          deckClearance: BOAT_DIMS.deckY + 0.06,
+        },
+        obs
+      );
+      emit('poleDownhaul', true, [downhaulLead, ...downSpan]);
+    } else {
+      emit('poleDownhaul', false, []);
     }
 
     const poleTrackPts = sampleBentMastTrack(
