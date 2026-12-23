@@ -230,14 +230,18 @@ export class SailPhysicsEngine {
     timeSec: number
   ): LiveSailTelemetry {
     const rawTackFlipped = phys.tackSign !== this.lastTackSign;
-    const tackChanged = rawTackFlipped && !state.maneuver.active;
-    // During a Symmetrical dip-pole gybe, seamlessly swap tack <-> clew columns in-place at the 180° crossover
-    // so the kite stays floating smoothly ahead of the forestay without twisting through the foretriangle!
+    const manualSymGybe =
+      rawTackFlipped &&
+      !state.maneuver.active &&
+      phys.spinnaker.type === 'sym' &&
+      phys.absTwaDeg > 145;
+    const tackChanged = rawTackFlipped && !state.maneuver.active && !manualSymGybe;
+    // During a Symmetrical dip-pole gybe (or manual A/D gybe across 180°), seamlessly swap tack <-> clew
+    // columns in-place at the 180° crossover so the kite stays floating smoothly ahead of the forestay!
     if (
       rawTackFlipped &&
-      state.maneuver.active &&
-      state.maneuver.type === 'gybe' &&
-      phys.spinnaker.type === 'sym'
+      phys.spinnaker.type === 'sym' &&
+      ((state.maneuver.active && state.maneuver.type === 'gybe') || manualSymGybe)
     ) {
       this.spinSim.flipHorizontalInPlace();
     }

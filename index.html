@@ -62,6 +62,17 @@
             <span class="shear-lbl">WATER SHEAR</span>
             <span id="val-shear" class="shear-val">Deck 10.4 → Head 14.7 kt • +8°</span>
           </div>
+          <div class="helm-bar" title="Steer the moving boat with A (Port/Left) and D (Starboard/Right)">
+            <span class="helm-hdg-wrap">
+              <span class="shear-lbl">HDG</span>
+              <span id="val-hdg" class="helm-hdg-val">000°</span>
+            </span>
+            <span class="helm-keys">
+              <kbd id="key-steer-a" class="helm-kbd">A</kbd>
+              <span class="helm-hint">STEER</span>
+              <kbd id="key-steer-d" class="helm-kbd">D</kbd>
+            </span>
+          </div>
         </div>
 
         <div id="diagnostics-list" class="diagnostics-list"></div>
@@ -171,8 +182,12 @@
               >
                 Gusts &amp; Shifts
               </button>
-              <button id="btn-auto-trim" class="mini-action-btn" title="Set all lines to ideal baseline for this point of sail">
-                Auto-Trim Ideal
+              <button
+                id="btn-auto-trim"
+                class="toggle-pill autotrim-pill"
+                title="Toggle continuous Auto-Trim: automatically trims active sails to your steered course &amp; wind"
+              >
+                Auto-Trim
               </button>
             </div>
           </div>

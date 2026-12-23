@@ -235,6 +235,65 @@ body,
   white-space: nowrap;
 }
 
+.helm-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.helm-hdg-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.helm-hdg-val {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.helm-keys {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.helm-hint {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.helm-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  transition: all 0.1s ease;
+}
+
+.helm-kbd.active {
+  background: rgba(56, 189, 248, 0.32);
+  border-color: rgba(56, 189, 248, 0.85);
+  color: #fff;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.45);
+}
+
 .diagnostics-list {
   display: flex;
   flex-direction: column;
@@ -638,6 +697,19 @@ body,
   background: rgba(245, 158, 11, 0.24);
   border-color: rgba(251, 191, 36, 0.65);
   color: #fef3c7;
+}
+
+.autotrim-pill {
+  font-size: 10px;
+  padding: 3px 7px;
+  border-radius: 6px;
+}
+
+.autotrim-pill.active {
+  background: rgba(16, 185, 129, 0.24);
+  border-color: rgba(52, 211, 153, 0.68);
+  color: #a7f3d0;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.22);
 }
 
 .mini-action-btn {

@@ -52,6 +52,9 @@ export function initUI(
   const badgeWindShift = document.getElementById('badge-wind-shift')!;
   const badgeWindGust = document.getElementById('badge-wind-gust')!;
   const valShear = document.getElementById('val-shear')!;
+  const valHdg = document.getElementById('val-hdg')!;
+  const keySteerA = document.getElementById('key-steer-a')!;
+  const keySteerD = document.getElementById('key-steer-d')!;
   const diagnosticsList = document.getElementById('diagnostics-list')!;
   const vsparsSailName = document.getElementById('vspars-sail-name')!;
   const vsparsSvg = document.getElementById('vspars-svg')!;
@@ -373,9 +376,14 @@ export function initUI(
     actions.onStateChanged();
   });
 
+  btnAutoTrim.classList.toggle('active', state.autoTrim);
   btnAutoTrim.addEventListener('click', () => {
-    applyIdealTrim();
-    rebuildControls();
+    state.autoTrim = !state.autoTrim;
+    btnAutoTrim.classList.toggle('active', state.autoTrim);
+    if (state.autoTrim) {
+      applyIdealTrim();
+      rebuildControls();
+    }
     actions.onStateChanged();
   });
 
@@ -651,6 +659,11 @@ export function initUI(
       onChange(num);
       valEl.textContent = formatVal(num);
       setHighlight(id);
+      // Pause continuous Auto-Trim if user manually trims a sail control line
+      if (state.autoTrim && id !== 'mastRake' && id !== 'genoaFurler' && id !== 'spinSnuffer') {
+        state.autoTrim = false;
+        btnAutoTrim.classList.remove('active');
+      }
       actions.onStateChanged();
     });
 
@@ -918,6 +931,7 @@ export function initUI(
 
   function syncSlidersFromState() {
     btnWindVar.classList.toggle('active', state.windVariability);
+    btnAutoTrim.classList.toggle('active', state.autoTrim);
     updateWindSliderLabels();
     const mapVals: Partial<Record<ControlLineId, number>> = {
       mainSheet: state.main.mainSheet,
@@ -953,7 +967,9 @@ export function initUI(
     for (const [id, val] of Object.entries(mapVals)) {
       const ref = sliderInputs.get(id);
       if (!ref || val === undefined) continue;
-      ref.input.value = String(val);
+      if (document.activeElement !== ref.input) {
+        ref.input.value = String(val);
+      }
       if (id === 'traveler') {
         ref.valEl.textContent =
           Math.abs(val) < 0.04 ? 'Center' : val > 0 ? `+${Math.round(val * 100)}% Wind` : `${Math.round(val * 100)}% Lee`;
@@ -1065,6 +1081,27 @@ export function initUI(
       }
     }
     valShear.textContent = `Deck ${phys.shearDeckTwsKnots.toFixed(1)} → Head ${phys.shearHeadTwsKnots.toFixed(1)} kt • +${phys.shearTwistDeg.toFixed(0)}°`;
+
+    // Live boat compass heading (000° = North/-Z, 090° = East/+X, 180° = South/+Z, 270° = West/-X) & A/D helm keys
+    const compassDeg = (((Math.round(-radToDeg(state.boatHeadingRad)) % 360) + 360) % 360);
+    valHdg.textContent = `${String(compassDeg).padStart(3, '0')}°`;
+    keySteerA.classList.toggle('active', state.steerInput > 0.15);
+    keySteerD.classList.toggle('active', state.steerInput < -0.15);
+
+    // Sync sliders & TWA live while steering with A/D or while continuous Auto-Trim is active!
+    if (Math.abs(state.steerInput) > 0.01) {
+      updateWindSliderLabels(
+        state.windVariability ? phys.effectiveSignedTwaDeg : undefined,
+        state.windVariability ? phys.effectiveTwsKnots : undefined
+      );
+      if (lastScanFrame % 5 === 0) updatePosActiveStates();
+    }
+    if (state.autoTrim && lastScanFrame % 4 === 0) {
+      syncSlidersFromState();
+      if (state.windVariability) {
+        updateWindSliderLabels(phys.effectiveSignedTwaDeg, phys.effectiveTwsKnots);
+      }
+    }
 
     pressureLegend.classList.toggle('hidden', !state.toggles.pressure);
 

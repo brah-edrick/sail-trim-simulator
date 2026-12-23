@@ -340,9 +340,13 @@ export interface AppState {
   wingOnWing: boolean;
   twsKnots: number;          // Base/mean true wind speed (5..30 kt)
   signedTwaDeg: number;      // Base/mean -178..+178 (+ = Starboard tack, - = Port tack)
-  windVariability: boolean;  // Toggle realistic oscillating headers/lifts & gusts/lulls
-  boatHeadingRad: number;    // World heading of bow
-  worldWindFromRad: number;  // World angle wind blows FROM
+  windVariability: boolean;  // Toggle localized 2D wind puffs/lulls & headers/lifts across the water
+  autoTrim: boolean;         // Continuously trims active sails to the boat's current course & wind
+  boatHeadingRad: number;    // World heading of bow (0 = -Z North, + = Port/Left, - = Stbd/Right)
+  boatPosX: number;          // Live world X position on the water (meters)
+  boatPosZ: number;          // Live world Z position on the water (meters)
+  steerInput: number;        // Live helm steering command (-1 = D/Starboard, 0 = straight, +1 = A/Port)
+  worldWindFromRad: number;  // Base world angle wind blows FROM
   main: MainControls;
   genoa: GenoaControls;
   spinnaker: SpinnakerControls;
@@ -489,8 +493,9 @@ export interface StaysailAeroState {
 export interface PhysicsOutput {
   tackSign: 1 | -1;          // +1 = Starboard tack (wind from +X), -1 = Port tack (wind from -X)
   leewardSign: 1 | -1;       // -tackSign
-  effectiveTwsKnots: number; // Live 10m TWS (includes gusts/lulls when windVariability is ON)
-  effectiveSignedTwaDeg: number; // Live signed TWA (includes headers/lifts when windVariability is ON)
+  effectiveTwsKnots: number; // Live 10m TWS at boat's world position (includes localized puffs/lulls)
+  effectiveSignedTwaDeg: number; // Live signed TWA at boat's world position (includes localized headers/lifts)
+  worldShiftDeg: number;     // Live localized world wind direction shift (+ = clockwise/veering)
   windShiftDeg: number;      // Live shift relative to base TWA on current tack (+ = LIFT, - = HEADER)
   windGustDeltaKnots: number;// Live wind speed delta from base TWS (+ = PUFF/GUST, - = LULL)
   shearDeckTwsKnots: number; // True wind speed near water/deck (y=1.5m) from water-surface MABL shear

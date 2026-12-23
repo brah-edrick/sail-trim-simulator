@@ -590,7 +590,11 @@ export function createInitialState(): AppState {
     twsKnots: initialTws,
     signedTwaDeg: initialTwa,
     windVariability: false,
+    autoTrim: false,
     boatHeadingRad: 0,
+    boatPosX: 0,
+    boatPosZ: 0,
+    steerInput: 0,
     worldWindFromRad: degToRad(initialTwa),
     main: ideal.main,
     genoa: ideal.genoa,
@@ -637,7 +641,10 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     state.signedTwaDeg,
     state.windVariability,
     timeSec,
-    state.maneuver.active
+    state.maneuver.active,
+    state.boatPosX,
+    state.boatPosZ,
+    state.worldWindFromRad
   );
   const effectiveSignedTwaDeg = varWind.effectiveSignedTwaDeg;
   const signedTwaRad = degToRad(effectiveSignedTwaDeg);
@@ -1021,6 +1028,9 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     const turnDir = state.maneuver.targetHeadingRad > state.maneuver.startHeadingRad ? 1 : -1;
     const bell = Math.sin(Math.PI * state.maneuver.progress);
     rudderAngleRad = turnDir * degToRad(26) * bell;
+  } else if (Math.abs(state.steerInput) > 0.01) {
+    // Visible rudder blade deflection when steering with A (port/+1) or D (starboard/-1)!
+    rudderAngleRad = clamp(rudderAngleRad + state.steerInput * degToRad(28), degToRad(-32), degToRad(32));
   }
 
   const diagnostics = buildDiagnostics(state, rig, main, genoa, spinnaker, staysail, absTwaDeg, awFinal.absAwaDeg, tws);
@@ -1043,6 +1053,7 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     leewardSign,
     effectiveTwsKnots: tws,
     effectiveSignedTwaDeg,
+    worldShiftDeg: varWind.worldShiftDeg,
     windShiftDeg: varWind.windShiftDeg,
     windGustDeltaKnots: varWind.windGustDeltaKnots,
     shearDeckTwsKnots,
@@ -2099,6 +2110,64 @@ function buildDiagnostics(
   }
 
   return list;
+}
+
+/**
+ * Smoothly trims all active sail control lines toward ideal baseline for the current
+ * live course (`absTwaDeg`) and wind speed (`twsKnots`), preserving user-configured rig
+ * rake, furling/snuffing, and optional line toggles (inhauler/outhauler/snuffer).
+ */
+export function stepAutoTrim(
+  state: AppState,
+  absTwaDeg: number,
+  twsKnots: number,
+  dt: number
+): void {
+  const ideal = computeIdealTrim(
+    state.rigType,
+    state.foresail,
+    state.bowsprit,
+    clamp(absTwaDeg, 25, 178),
+    clamp(twsKnots, 5, 30)
+  );
+  const a = clamp(1 - Math.exp(-dt * 4.2), 0.04, 0.65);
+
+  // Mainsail & backstay (preserve static turnbuckle mastRake!)
+  state.main.mainSheet = lerp(state.main.mainSheet, ideal.main.mainSheet, a);
+  state.main.traveler = lerp(state.main.traveler, ideal.main.traveler, a);
+  state.main.mainCunningham = lerp(state.main.mainCunningham, ideal.main.mainCunningham, a);
+  state.main.mainHalyard = lerp(state.main.mainHalyard, ideal.main.mainHalyard, a);
+  state.main.outhaul = lerp(state.main.outhaul, ideal.main.outhaul, a);
+  state.main.boomVang = lerp(state.main.boomVang, ideal.main.boomVang, a);
+  state.main.leechLine = lerp(state.main.leechLine, ideal.main.leechLine, a);
+  state.main.backstay = lerp(state.main.backstay, ideal.main.backstay, a);
+
+  // Genoa (preserve user's furlAmount and useInhauler/useOuthauler toggles!)
+  state.genoa.jibSheet = lerp(state.genoa.jibSheet, ideal.genoa.jibSheet, a);
+  state.genoa.jibCunningham = lerp(state.genoa.jibCunningham, ideal.genoa.jibCunningham, a);
+  state.genoa.jibHalyard = lerp(state.genoa.jibHalyard, ideal.genoa.jibHalyard, a);
+  state.genoa.jibCar = lerp(state.genoa.jibCar, ideal.genoa.jibCar, a);
+  if (state.genoa.useInhauler) {
+    state.genoa.inhauler = lerp(state.genoa.inhauler, ideal.genoa.inhauler, a);
+  }
+  if (state.genoa.useOuthauler) {
+    state.genoa.outhauler = lerp(state.genoa.outhauler, ideal.genoa.outhauler, a);
+  }
+
+  // Spinnaker (preserve user's snuffer sock setting!)
+  state.spinnaker.spinSheet = lerp(state.spinnaker.spinSheet, ideal.spinnaker.spinSheet, a);
+  state.spinnaker.spinGuy = lerp(state.spinnaker.spinGuy, ideal.spinnaker.spinGuy, a);
+  state.spinnaker.spinTackLine = lerp(state.spinnaker.spinTackLine, ideal.spinnaker.spinTackLine, a);
+  state.spinnaker.spinHalyard = lerp(state.spinnaker.spinHalyard, ideal.spinnaker.spinHalyard, a);
+  state.spinnaker.spinTwingSheet = lerp(state.spinnaker.spinTwingSheet, ideal.spinnaker.spinTwingSheet, a);
+  state.spinnaker.spinTwingGuy = lerp(state.spinnaker.spinTwingGuy, ideal.spinnaker.spinTwingGuy, a);
+  state.spinnaker.poleToppingLift = lerp(state.spinnaker.poleToppingLift, ideal.spinnaker.poleToppingLift, a);
+  state.spinnaker.poleCar = lerp(state.spinnaker.poleCar, ideal.spinnaker.poleCar, a);
+
+  // Genoa Staysail (GS)
+  state.staysail.gsSheet = lerp(state.staysail.gsSheet, ideal.staysail.gsSheet, a);
+  state.staysail.gsHalyard = lerp(state.staysail.gsHalyard, ideal.staysail.gsHalyard, a);
+  state.staysail.gsLead = lerp(state.staysail.gsLead, ideal.staysail.gsLead, a);
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {

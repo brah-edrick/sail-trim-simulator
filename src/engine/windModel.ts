@@ -116,19 +116,91 @@ export function evaluateVerticalWindShear(
   };
 }
 
+export interface LocalizedWindFieldSample {
+  twsKnots: number;       // Local 10m TWS at (worldX, worldZ, timeSec)
+  gustDeltaKnots: number; // Local speed delta from base TWS (+ = puff, - = lull)
+  gustFrac: number;       // Normalized puff/lull fraction (-0.25 .. +0.32)
+  worldShiftDeg: number;  // Local world wind direction shift (+ = clockwise/veering, - = backing)
+}
+
 /**
- * Evaluates realistic oscillating wind shifts (headers & lifts) and gusts/lulls at time `timeSec`.
+ * Evaluates the localized 2D spatial wind field at any world ocean coordinate (worldX, worldZ) and time.
+ * Uses the EXACT same advected multi-mode spatial formula rendered by the GLSL ocean & wind-streak
+ * shaders in `environment.ts` so every dark puff patch, glassy lull, and curved wind-streak band you
+ * see on the water matches 1-to-1 with the exact wind hitting the boat at (boatPosX, boatPosZ)!
+ */
+export function sampleLocalizedWorldWind(
+  worldX: number,
+  worldZ: number,
+  baseTwsKnots: number,
+  baseWorldWindFromRad: number,
+  enabled: boolean,
+  timeSec: number
+): LocalizedWindFieldSample {
+  if (!enabled) {
+    return {
+      twsKnots: baseTwsKnots,
+      gustDeltaKnots: 0,
+      gustFrac: 0,
+      worldShiftDeg: 0,
+    };
+  }
+
+  // Wind blows FROM (sin(a), -cos(a)), so air & puffs travel TOWARD (-sin(a), +cos(a))
+  const dirX = -Math.sin(baseWorldWindFromRad);
+  const dirZ = Math.cos(baseWorldWindFromRad);
+  const perpX = dirZ;
+  const perpZ = -dirX;
+
+  const uAlong = worldX * dirX + worldZ * dirZ;
+  const uCross = worldX * perpX + worldZ * perpZ;
+  const advSpeed = Math.max(2.2, baseTwsKnots * KNOTS_TO_MS * 0.62);
+  const adv = uAlong - timeSec * advSpeed;
+
+  // 1. Localized 2D puff & lull field (patches ~25–60 m wide drifting downwind across the water!)
+  const p1 = Math.sin(adv * 0.088 + uCross * 0.062 + 0.65);
+  const p2 = Math.sin(adv * 0.052 - uCross * 0.078 + 2.15);
+  const p3 = Math.sin(adv * 0.135 + uCross * 0.044 - 1.10);
+  const p4 = Math.cos(adv * 0.036 + uCross * 0.095 + 0.30);
+  const speedNorm = clamp(0.42 * p1 + 0.30 * p2 + 0.18 * p3 + 0.10 * p4, -1, 1);
+  const gustFrac =
+    speedNorm >= 0 ? Math.pow(speedNorm, 1.15) * 0.32 : -Math.pow(-speedNorm, 1.05) * 0.25;
+
+  const gustScale = Math.max(baseTwsKnots, 7.5);
+  const twsKnots = clamp(baseTwsKnots + gustScale * gustFrac, 4.0, 34.0);
+  const gustDeltaKnots = twsKnots - baseTwsKnots;
+
+  // 2. Localized 2D shift lanes (headers & lifts + realistic downdraft puff-veer coupling!)
+  const s1 = Math.sin(adv * 0.064 - uCross * 0.054 + 0.40);
+  const s2 = Math.sin(adv * 0.102 + uCross * 0.071 - 1.35);
+  const s3 = Math.cos(adv * 0.041 + uCross * 0.086 + 2.50);
+  const shiftNorm = clamp(0.48 * s1 + 0.32 * s2 + 0.20 * s3, -1, 1);
+  const worldShiftDeg = clamp(shiftNorm * 11.5 + gustFrac * 8.5, -14.5, 14.5);
+
+  return {
+    twsKnots,
+    gustDeltaKnots,
+    gustFrac,
+    worldShiftDeg,
+  };
+}
+
+/**
+ * Evaluates realistic localized oscillating wind shifts (headers & lifts) and gusts/lulls
+ * at the boat's live world position `(worldX, worldZ)` and time `timeSec`.
  * - World wind shifts are computed in world coordinates so tacking out of a header immediately
  *   puts the boat into a lift on the opposite tack!
- * - Gusts have realistic asymmetric puff fronts (faster build, gentler lull) and subtle
- *   upper-air downdraft veering correlation.
+ * - Sailing into a visible puff or shift lane on the water immediately changes the wind hitting the boat!
  */
 export function evaluateWindVariability(
   baseTwsKnots: number,
   baseSignedTwaDeg: number,
   enabled: boolean,
   timeSec: number,
-  maneuverActive = false
+  maneuverActive = false,
+  worldX = 0,
+  worldZ = 0,
+  baseWorldWindFromRad = degToRad(baseSignedTwaDeg)
 ): VariableWindSample {
   if (!enabled) {
     return {
@@ -140,55 +212,38 @@ export function evaluateWindVariability(
     };
   }
 
-  // 1. Multi-scale non-repeating wind speed puffs & lulls (incommensurate periods: 11.7s, 18.9s, 33.4s, 57.2s)
-  const rawSpeedWave =
-    0.46 * Math.sin(timeSec * ((2 * Math.PI) / 18.9) + 0.65) +
-    0.30 * Math.sin(timeSec * ((2 * Math.PI) / 11.7) + 2.15) +
-    0.16 * Math.sin(timeSec * ((2 * Math.PI) / 33.4) - 1.10) +
-    0.08 * Math.sin(timeSec * ((2 * Math.PI) / 57.2) + 3.40);
-  // Asymmetric marine puff shaping: puffs surge slightly sharper than lulls drop (-0.23 .. +0.30 of base TWS)
-  const speedNorm = clamp(rawSpeedWave, -1, 1);
-  const gustFrac = speedNorm >= 0 ? Math.pow(speedNorm, 1.15) * 0.30 : -Math.pow(-speedNorm, 1.05) * 0.23;
-  // Minimum 1.8 kt gust swing even in light 5–6 kt air so puffs/lulls remain clearly tangible
-  const gustScale = Math.max(baseTwsKnots, 7.5);
-  const effectiveTwsKnots = clamp(baseTwsKnots + gustScale * gustFrac, 4.0, 34.0);
-  const windGustDeltaKnots = effectiveTwsKnots - baseTwsKnots;
+  const loc = sampleLocalizedWorldWind(
+    worldX,
+    worldZ,
+    baseTwsKnots,
+    baseWorldWindFromRad,
+    true,
+    timeSec
+  );
 
-  // 2. Multi-scale oscillating & meandering world wind shifts (periods: 17.3s, 29.1s, 49.7s, 83.2s)
-  const shiftOsc =
-    0.48 * Math.sin(timeSec * ((2 * Math.PI) / 29.1) + 0.40) +
-    0.32 * Math.sin(timeSec * ((2 * Math.PI) / 17.3) - 1.35) +
-    0.14 * Math.sin(timeSec * ((2 * Math.PI) / 49.7) + 2.50) +
-    0.06 * Math.sin(timeSec * ((2 * Math.PI) / 83.2) - 0.85);
-  // Subtle downdraft veer coupling (~+2.5° clockwise when a strong puff descends from aloft)
-  const puffVeerDeg = gustFrac * 8.5;
-  const worldShiftDeg = clamp(shiftOsc * 11.5 + puffVeerDeg, -14.5, 14.5);
-
-  // 3. Convert world shift into boat-relative TWA (preserving tack sign unless actively tacking/gybing!)
-  // Positive worldShiftDeg veers wind clockwise: LIFT (+|TWA|) on Starboard tack, HEADER (-|TWA|) on Port tack!
+  // Convert world shift into boat-relative TWA (preserving tack sign unless actively turning/maneuvering!)
   const tackSign: 1 | -1 = baseSignedTwaDeg >= 0 ? 1 : -1;
   const baseAbs = Math.abs(baseSignedTwaDeg);
   let effectiveSignedTwaDeg: number;
   let windShiftDeg: number;
 
   if (maneuverActive) {
-    // Smoothly wrap through 0° / ±180° during an active tack or gybe
-    let wrapped = baseSignedTwaDeg + worldShiftDeg;
+    let wrapped = baseSignedTwaDeg + loc.worldShiftDeg;
     while (wrapped > 180) wrapped -= 360;
     while (wrapped < -180) wrapped += 360;
     effectiveSignedTwaDeg = wrapped;
     windShiftDeg = Math.abs(wrapped) - baseAbs;
   } else {
-    const effAbs = clamp(baseAbs + tackSign * worldShiftDeg, 16, 178);
+    const effAbs = clamp(baseAbs + tackSign * loc.worldShiftDeg, 16, 178);
     effectiveSignedTwaDeg = tackSign * effAbs;
     windShiftDeg = effAbs - baseAbs;
   }
 
   return {
-    effectiveTwsKnots,
+    effectiveTwsKnots: loc.twsKnots,
     effectiveSignedTwaDeg,
-    worldShiftDeg,
+    worldShiftDeg: loc.worldShiftDeg,
     windShiftDeg,
-    windGustDeltaKnots,
+    windGustDeltaKnots: loc.gustDeltaKnots,
   };
 }

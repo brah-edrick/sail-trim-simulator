@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { BOAT_DIMS } from '../physics';
+import { KNOTS_TO_MS } from '../engine/windModel';
 import { AppState, PhysicsOutput } from '../types';
 
 export interface EnvironmentHandle {
@@ -6,18 +8,17 @@ export interface EnvironmentHandle {
 }
 
 /**
- * Builds crisp daytime nautical sky, lighting, subtly animated ocean surface,
- * and a clear 3D Water Wind Compass Ring showing True Wind (cyan) & Apparent Wind (amber).
+ * Builds daytime/dark-mode nautical sky, lighting, world-anchored animated ocean surface,
+ * a 1-to-1 GLSL localized 2D wind/puff/shift water visualizer (matching `sampleLocalizedWorldWind`),
+ * a dynamic curved world-space wake ribbon behind the transom, and the 3D Water Wind Compass Ring.
  */
 export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
-  // Bright, crisp marine sky background + subtle horizon fog (switches cleanly for Dark Mode!)
   const daySkyColor = new THREE.Color(0xdbeafe);
   const darkSkyColor = new THREE.Color(0x071324);
   scene.background = daySkyColor.clone();
   const fog = new THREE.FogExp2(0xdbeafe, 0.0085);
   scene.fog = fog;
 
-  // Soft realistic daylight lighting (dynamically re-tuned in Dark Mode for high-contrast carbon rim lighting!)
   const hemiLight = new THREE.HemisphereLight(0xf0f9ff, 0x0c4a6e, 1.15);
   scene.add(hemiLight);
 
@@ -35,17 +36,15 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   sunLight.shadow.bias = -0.0005;
   scene.add(sunLight);
 
-  // Cool sky fill light from opposite side so leeward/shaded sides of sails remain super legible
   const fillLight = new THREE.DirectionalLight(0xbae6fd, 0.72);
   fillLight.position.set(-16, 12, -14);
   scene.add(fillLight);
 
-  // Subtle rim light for crisp Dark Mode separation on dark hull & carbon sails
   const rimLight = new THREE.DirectionalLight(0x38bdf8, 0.0);
   rimLight.position.set(14, 10, -18);
   scene.add(rimLight);
 
-  // Clean stylized ocean surface with subtle moving wave grid
+  // World-anchored animated ocean surface (floating-origin centered on boat at (0,0))
   const oceanGeo = new THREE.PlaneGeometry(240, 240, 72, 72);
   oceanGeo.rotateX(-Math.PI / 2);
   const oceanMat = new THREE.MeshStandardMaterial({
@@ -60,20 +59,25 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   oceanMesh.receiveShadow = true;
   scene.add(oceanMesh);
 
-  // --- TWA Wind-Streak Water Overlay (direction = True Wind, streak length = TWS!) ---
-  // Uses a wave-synced GLSL shader so wind lines hug the waves seamlessly with zero clipping,
-  // remain fixed in world space during tacks/gybes, and scale smoothly in length & drift with TWS!
-  const windLinesGeo = new THREE.PlaneGeometry(190, 190, 64, 64);
+  // --- Localized 2D Wind Field & Puff/Shift Water Overlay ---
+  // Evaluates the EXACT mathematical twin of `sampleLocalizedWorldWind(worldX, worldZ, ...)` in GLSL:
+  // - Dark cat's-paw patches + longer, brighter, faster streaks show incoming PUFFS on the water!
+  // - Lighter glassy calm patches + short, faint streaks show LULLS!
+  // - Rotated streak lanes show localized HEADERS & LIFTS before your bow enters them!
+  const windLinesGeo = new THREE.PlaneGeometry(210, 210, 68, 68);
   windLinesGeo.rotateX(-Math.PI / 2);
   const windLinesUniforms = {
-    uDir: { value: new THREE.Vector2(-0.707, 0.707) }, // Wind travel unit vector (XZ)
-    uWindFrom: { value: new THREE.Vector2(0.707, -0.707) },
-    uWaveOffset: { value: new THREE.Vector2(0, 0) },
+    uBaseDir: { value: new THREE.Vector2(-0.707, 0.707) }, // Base world wind travel unit vector (XZ)
+    uBasePerp: { value: new THREE.Vector2(0.707, 0.707) }, // Base cross-wind unit vector
+    uWindFrom: { value: new THREE.Vector2(0.707, -0.707) }, // Wave propagation direction
+    uBoatPos: { value: new THREE.Vector2(0, 0) }, // Boat live world position (floating origin!)
     uWaveAmp: { value: 0.12 },
     uTime: { value: 0 },
     uDrift: { value: 0 },
-    uTwsNorm: { value: 0.4 }, // 0 at 4kt -> 1 at 30kt
-    uDarkMode: { value: 0 },
+    uBaseTws: { value: 14.0 },
+    uAdvSpeed: { value: 4.5 },
+    uVarOn: { value: 0.0 },
+    uDarkMode: { value: 0.0 },
   };
 
   const windLinesMat = new THREE.ShaderMaterial({
@@ -83,29 +87,36 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
     side: THREE.FrontSide,
     vertexShader: /* glsl */ `
       uniform vec2 uWindFrom;
-      uniform vec2 uWaveOffset;
+      uniform vec2 uBoatPos;
       uniform float uWaveAmp;
       uniform float uTime;
+      varying vec2 vLocalXZ;
       varying vec2 vWorldXZ;
 
       void main() {
         vec3 p = position;
-        vec2 w = p.xz + uWaveOffset;
+        vec2 w = p.xz + uBoatPos;
         float proj = dot(w, uWindFrom);
         float crossW = -w.x * uWindFrom.y + w.y * uWindFrom.x;
         float waveY =
           sin(proj * 0.34 + uTime * 1.8) * uWaveAmp +
           cos(crossW * 0.22 - uTime * 1.2) * uWaveAmp * 0.45;
-        p.y = waveY + 0.045;
-        vWorldXZ = p.xz;
+        p.y = waveY + 0.048;
+        vLocalXZ = p.xz;
+        vWorldXZ = w;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
-      uniform vec2 uDir;
+      uniform vec2 uBaseDir;
+      uniform vec2 uBasePerp;
+      uniform float uTime;
       uniform float uDrift;
-      uniform float uTwsNorm;
+      uniform float uBaseTws;
+      uniform float uAdvSpeed;
+      uniform float uVarOn;
       uniform float uDarkMode;
+      varying vec2 vLocalXZ;
       varying vec2 vWorldXZ;
 
       float hash11(float p) {
@@ -115,17 +126,30 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
         return fract(p);
       }
 
-      float streakLayer(float along, float across, float laneSpacing, float cellLen, float lineWidth, float speedMult, float seedOffset) {
+      float hash21(vec2 p) {
+        vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+        p3 += dot(p3, p3.yzx + 33.33);
+        return fract((p3.x + p3.y) * p3.z);
+      }
+
+      float streakLayer(
+        float along,
+        float across,
+        float laneSpacing,
+        float cellLen,
+        float lineWidth,
+        float speedMult,
+        float twsNorm,
+        float seedOffset
+      ) {
         float laneId = floor(across / laneSpacing);
         float laneLocal = fract(across / laneSpacing) - 0.5;
 
-        // Per-lane jitter in both cross-track offset and along-track phase
         float rnd1 = hash11(laneId * 1.37 + seedOffset);
         float rnd2 = hash11(laneId * 2.91 + seedOffset + 19.7);
         float crossCenter = (rnd1 - 0.5) * 0.52;
         float distCross = abs(laneLocal - crossCenter) * laneSpacing;
 
-        // Crisp anti-aliased line cross-section
         float widthMask = 1.0 - smoothstep(lineWidth * 0.35, lineWidth, distCross);
         if (widthMask <= 0.001) return 0.0;
 
@@ -133,11 +157,9 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
         float cellId = floor(s);
         float f = fract(s);
 
-        // Subtle per-dash length variation (~80%..112%) driven strongly by TWS!
         float lenVar = 0.82 + 0.30 * hash11(cellId * 7.13 + laneId * 3.17 + seedOffset);
-        float lineFrac = clamp(mix(0.085, 0.82, uTwsNorm) * lenVar, 0.06, 0.88);
+        float lineFrac = clamp(mix(0.08, 0.84, twsNorm) * lenVar, 0.055, 0.90);
 
-        // Tapered directional streak: smooth fading upwind tail (f=0) -> crisp bright downwind head (f=lineFrac)
         float tail = smoothstep(0.0, lineFrac * 0.72, f);
         float head = 1.0 - smoothstep(lineFrac * 0.90, lineFrac, f);
         float headBoost = 1.0 + 0.45 * smoothstep(lineFrac * 0.65, lineFrac * 0.92, f) * head;
@@ -146,31 +168,100 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
       }
 
       void main() {
-        float r = length(vWorldXZ);
-        // Smooth radial fade: clear directly under the hull, fade gracefully into horizon fog
-        float innerFade = smoothstep(2.4, 5.2, r);
-        float outerFade = 1.0 - smoothstep(32.0, 88.0, r);
+        float r = length(vLocalXZ);
+        float innerFade = smoothstep(2.2, 4.8, r);
+        float outerFade = 1.0 - smoothstep(38.0, 96.0, r);
         float radMask = innerFade * outerFade;
         if (radMask <= 0.002) discard;
 
-        // Project world XZ into True Wind coordinates: along = wind travel direction, across = perpendicular
-        float along = vWorldXZ.x * uDir.x + vWorldXZ.y * uDir.y;
-        float across = -vWorldXZ.x * uDir.y + vWorldXZ.y * uDir.x;
+        // Exact 1-to-1 twin of sampleLocalizedWorldWind(vWorldXZ, ...) in windModel.ts!
+        float uAlong = dot(vWorldXZ, uBaseDir);
+        float uCross = dot(vWorldXZ, uBasePerp);
+        float adv = uAlong - uTime * uAdvSpeed;
 
-        // Layer 1: Primary crisp TWA wind lines (length ~ 1.3m at 4kt -> ~12.5m at 30kt)
-        float l1 = streakLayer(along, across, 2.35, 15.5, 0.085, 1.0, 1.0);
-        // Layer 2: Finer secondary breeze streaks offset between primary lanes
-        float l2 = streakLayer(along + 4.3, across + 1.18, 1.85, 10.5, 0.055, 0.78, 47.3) * 0.62;
+        float gustFrac = 0.0;
+        float shiftRad = 0.0;
+        float localTws = uBaseTws;
 
-        float intensity = clamp(l1 + l2, 0.0, 1.0);
-        if (intensity <= 0.004) discard;
+        if (uVarOn > 0.5) {
+          float p1 = sin(adv * 0.088 + uCross * 0.062 + 0.65);
+          float p2 = sin(adv * 0.052 - uCross * 0.078 + 2.15);
+          float p3 = sin(adv * 0.135 + uCross * 0.044 - 1.10);
+          float p4 = cos(adv * 0.036 + uCross * 0.095 + 0.30);
+          float speedNorm = clamp(0.42 * p1 + 0.30 * p2 + 0.18 * p3 + 0.10 * p4, -1.0, 1.0);
+          gustFrac = speedNorm >= 0.0
+            ? pow(speedNorm, 1.15) * 0.32
+            : -pow(-speedNorm, 1.05) * 0.25;
+          float gustScale = max(uBaseTws, 7.5);
+          localTws = clamp(uBaseTws + gustScale * gustFrac, 4.0, 34.0);
 
-        // Crisp sky-cyan tint in light breeze -> brighter white-cyan in strong wind (luminous in Dark Mode!)
-        vec3 dayCol = mix(vec3(0.68, 0.91, 1.0), vec3(0.92, 0.98, 1.0), uTwsNorm);
-        vec3 nightCol = mix(vec3(0.24, 0.78, 0.98), vec3(0.75, 0.95, 1.0), uTwsNorm);
-        vec3 baseCol = mix(dayCol, nightCol, uDarkMode);
-        float alpha = intensity * radMask * mix(0.28, 0.56, uTwsNorm) * mix(1.0, 1.28, uDarkMode);
-        gl_FragColor = vec4(baseCol, alpha);
+          float s1 = sin(adv * 0.064 - uCross * 0.054 + 0.40);
+          float s2 = sin(adv * 0.102 + uCross * 0.071 - 1.35);
+          float s3 = cos(adv * 0.041 + uCross * 0.086 + 2.50);
+          float shiftNorm = clamp(0.48 * s1 + 0.32 * s2 + 0.20 * s3, -1.0, 1.0);
+          float shiftDeg = clamp(shiftNorm * 11.5 + gustFrac * 8.5, -14.5, 14.5);
+          shiftRad = shiftDeg * 0.0174532925;
+        }
+
+        float localTwsNorm = clamp((localTws - 4.0) / 26.0, 0.0, 1.0);
+
+        // Rotate local streak direction smoothly by localized world wind shift!
+        // Use a local-space rotation around the patch so streaks bend smoothly into shifted lanes
+        float cS = cos(shiftRad);
+        float sS = sin(shiftRad);
+        vec2 localDir = vec2(uBaseDir.x * cS - uBaseDir.y * sS, uBaseDir.x * sS + uBaseDir.y * cS);
+        vec2 localPerp = vec2(localDir.y, -localDir.x);
+
+        // Evaluate streaks in smoothly warped world coordinates so wind direction bends seamlessly across shift bands
+        float along = dot(vWorldXZ, uBaseDir) + dot(vLocalXZ, localDir - uBaseDir);
+        float across = dot(vWorldXZ, uBasePerp) + dot(vLocalXZ, localPerp - uBasePerp);
+
+        float l1 = streakLayer(along, across, 2.35, 15.5, 0.088, 1.0, localTwsNorm, 1.0);
+        float l2 = streakLayer(along + 4.3, across + 1.18, 1.85, 10.5, 0.056, 0.78, localTwsNorm, 47.3) * 0.62;
+        float streakIntensity = clamp(l1 + l2, 0.0, 1.0);
+
+        // Subtle world-anchored capillary sea-foam flecks so boat speed over water always reads clearly!
+        vec2 cellF = floor(vWorldXZ * 0.24);
+        vec2 fracF = fract(vWorldXZ * 0.24) - 0.5;
+        float fSeed = hash21(cellF);
+        float fleck = fSeed > 0.72
+          ? (1.0 - smoothstep(0.04, 0.14, length(fracF - (vec2(hash21(cellF + 7.3), hash21(cellF + 19.1)) - 0.5) * 0.65))) * 0.22
+          : 0.0;
+
+        // Water puff & lull patch shading (cat's-paws on the ocean surface when Gusts & Shifts is ON!)
+        float puffMask = uVarOn * smoothstep(0.03, 0.27, gustFrac);
+        float lullMask = uVarOn * smoothstep(-0.03, -0.21, gustFrac);
+        // Fine cat's-paw capillary ripple texture inside puffs!
+        float catsPaw = 0.75 + 0.25 * sin(along * 1.65 - uTime * 4.2 + sin(across * 0.9) * 1.4);
+
+        vec3 puffWaterCol = mix(vec3(0.015, 0.11, 0.26), vec3(0.008, 0.05, 0.15), uDarkMode);
+        vec3 lullWaterCol = mix(vec3(0.32, 0.72, 0.92), vec3(0.08, 0.26, 0.42), uDarkMode);
+        float patchAlpha = puffMask * (0.42 * catsPaw) * outerFade + lullMask * 0.24 * outerFade;
+        vec3 patchCol = puffMask >= lullMask ? puffWaterCol : lullWaterCol;
+
+        // Streak color responds to local wind strength & puffs (bright crisp cyan -> luminous gold-white in puffs!)
+        vec3 dayStreak = mix(vec3(0.68, 0.91, 1.0), vec3(0.95, 0.99, 1.0), localTwsNorm);
+        vec3 nightStreak = mix(vec3(0.22, 0.76, 0.98), vec3(0.78, 0.96, 1.0), localTwsNorm);
+        vec3 streakCol = mix(dayStreak, nightStreak, uDarkMode);
+        // Highlight strong puffs with subtle warm crisp tint & dim lulls cleanly
+        streakCol = mix(streakCol, vec3(1.0, 0.96, 0.78), puffMask * 0.42);
+
+        float streakAlpha =
+          streakIntensity *
+          radMask *
+          mix(0.24, 0.60, localTwsNorm) *
+          mix(1.0, 1.28, uDarkMode) *
+          (1.0 + puffMask * 0.32 - lullMask * 0.38);
+
+        float fleckAlpha = fleck * radMask * (0.55 + localTwsNorm * 0.45);
+        float totalAlpha = clamp(patchAlpha + streakAlpha + fleckAlpha, 0.0, 0.88);
+        if (totalAlpha <= 0.004) discard;
+
+        vec3 finalCol =
+          (patchCol * patchAlpha + streakCol * streakAlpha + vec3(0.88, 0.96, 1.0) * fleckAlpha) /
+          max(0.001, patchAlpha + streakAlpha + fleckAlpha);
+
+        gl_FragColor = vec4(finalCol, totalAlpha);
       }
     `,
   });
@@ -179,33 +270,53 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   windLinesMesh.renderOrder = 1;
   scene.add(windLinesMesh);
 
-  // Subtle translucent depth plane below so fin keel & bulb read cleanly underwater
+  // Deep translucent seabed plane so fin keel & bulb read cleanly underwater
   const deepPlaneMat = new THREE.MeshBasicMaterial({ color: 0x0c4a6e });
-  const deepPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(240, 240),
-    deepPlaneMat
-  );
+  const deepPlane = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), deepPlaneMat);
   deepPlane.rotation.x = -Math.PI / 2;
   deepPlane.position.y = -3.8;
   scene.add(deepPlane);
 
-  // Subtle wake foam trail behind transom (rotates with boat heading!)
-  const wakeGroup = new THREE.Group();
-  const wakeMat = new THREE.MeshBasicMaterial({
-    color: 0xe0f2fe,
-    transparent: true,
-    opacity: 0.34,
-    depthWrite: false,
-  });
-  for (const side of [-1, 1]) {
-    const wakeGeo = new THREE.PlaneGeometry(0.45, 16);
-    wakeGeo.rotateX(-Math.PI / 2);
-    const w = new THREE.Mesh(wakeGeo, wakeMat);
-    w.position.set(side * 1.15, 0.04, 13.0);
-    w.rotation.y = side * -0.11;
-    wakeGroup.add(w);
+  // --- Dynamic Curved World-Space Wake Ribbon behind the Transom! ---
+  // Tracks the boat's actual path through the water so turning with A/D carves a real curved wake!
+  const WAKE_SEGS = 48;
+  const wakePositions = new Float32Array((WAKE_SEGS + 1) * 2 * 3);
+  const wakeColors = new Float32Array((WAKE_SEGS + 1) * 2 * 3);
+  const wakeIndices: number[] = [];
+  for (let i = 0; i < WAKE_SEGS; i++) {
+    const a = i * 2;
+    const b = a + 1;
+    const c = a + 3;
+    const dIdx = a + 2;
+    wakeIndices.push(a, dIdx, b, b, dIdx, c);
   }
-  scene.add(wakeGroup);
+  const wakeGeo = new THREE.BufferGeometry();
+  wakeGeo.setAttribute('position', new THREE.BufferAttribute(wakePositions, 3));
+  wakeGeo.setAttribute('color', new THREE.BufferAttribute(wakeColors, 3));
+  wakeGeo.setIndex(wakeIndices);
+
+  const wakeMat = new THREE.MeshBasicMaterial({
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const wakeMesh = new THREE.Mesh(wakeGeo, wakeMat);
+  wakeMesh.renderOrder = 2;
+  scene.add(wakeMesh);
+
+  interface WakeSample {
+    wx: number;
+    wz: number;
+    rightX: number;
+    rightZ: number;
+    speedNorm: number;
+  }
+  const wakeTrail: WakeSample[] = [];
+  let lastWakePosX = 0;
+  let lastWakePosZ = 0;
+  let wakeInitialized = false;
 
   // --- 3D Water Compass Ring & Wind Arrows ---
   const compassGroup = new THREE.Group();
@@ -227,7 +338,6 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   ringMesh.rotation.x = -Math.PI / 2;
   compassGroup.add(ringMesh);
 
-  // Degree tick marks every 15 degrees around the ring (rotates with boat heading so bow=0°!)
   const tickGroup = new THREE.Group();
   for (let deg = 0; deg < 360; deg += 15) {
     const rad = (deg * Math.PI) / 180;
@@ -252,15 +362,12 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
   }
   compassGroup.add(tickGroup);
 
-  // True Wind Arrow (Cyan) — sits on ring pointing INWARD from True Wind direction!
   const trueWindArrow = buildWindArrow(0x38bdf8, 2.75);
   compassGroup.add(trueWindArrow);
 
-  // Apparent Wind Arrow (Amber) — slightly inside ring pointing INWARD from Apparent Wind direction!
   const apparentWindArrow = buildWindArrow(0xf59e0b, 2.05);
   compassGroup.add(apparentWindArrow);
 
-  // Store base ocean XZ positions for fast wave animation
   const posAttr = oceanGeo.getAttribute('position') as THREE.BufferAttribute;
   const baseX = new Float32Array(posAttr.count);
   const baseZ = new Float32Array(posAttr.count);
@@ -269,13 +376,10 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
     baseZ[i] = posAttr.getZ(i);
   }
 
-  let waveOffsetX = 0;
-  let waveOffsetZ = 0;
   let windDrift = 0;
   let lastDarkMode: boolean | null = null;
 
   const update = (state: AppState, phys: PhysicsOutput, dt: number, timeSec: number) => {
-    // Sync Dark Mode environment palette & studio-night lighting when toggled
     if (state.toggles.darkMode !== lastDarkMode) {
       lastDarkMode = state.toggles.darkMode;
       const dark = lastDarkMode;
@@ -300,42 +404,49 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
       oceanMat.metalness = dark ? 0.34 : 0.18;
       oceanMat.opacity = dark ? 0.92 : 0.88;
       deepPlaneMat.color.setHex(dark ? 0x010913 : 0x0c4a6e);
-      wakeMat.color.setHex(dark ? 0x7dd3fc : 0xe0f2fe);
       ringMat.color.setHex(dark ? 0x38bdf8 : 0xe0f2fe);
       ringMat.opacity = dark ? 0.48 : 0.55;
       windLinesUniforms.uDarkMode.value = dark ? 1.0 : 0.0;
     }
-    // Move waves backward along boat heading proportional to boat speed
-    const spd = phys.boatSpeedKnots * 0.45;
-    // Boat bow points along (-sin(heading), 0, -cos(heading)) when rotation.y = heading
-    const heading = state.boatHeadingRad;
-    waveOffsetX -= Math.sin(heading) * spd * dt;
-    waveOffsetZ -= Math.cos(heading) * spd * dt;
 
+    const heading = state.boatHeadingRad;
     const liveTws = phys.effectiveTwsKnots;
     const liveSignedTwa = phys.effectiveSignedTwaDeg;
     const waveAmp = 0.06 + (liveTws / 30) * 0.14;
-    const twaRad = (liveSignedTwa * Math.PI) / 180;
-    const worldTrueFrom = twaRad - heading;
-    const windFromX = Math.sin(worldTrueFrom);
-    const windFromZ = -Math.cos(worldTrueFrom);
 
-    // Advance TWA water wind-streak drift smoothly at a rate proportional to live TWS (puffs lengthen & speed streaks!)
-    const twsNorm = Math.max(0, Math.min(1, (liveTws - 4) / 26));
-    windDrift += (1.1 + liveTws * 0.28) * dt;
-    windLinesUniforms.uDir.value.set(-windFromX, -windFromZ);
-    windLinesUniforms.uWindFrom.value.set(windFromX, windFromZ);
-    windLinesUniforms.uWaveOffset.value.set(waveOffsetX, waveOffsetZ);
+    // Base world wind angle (for the 2D localized field) & live wind angle at boat (for compass arrow)
+    const baseWorldFrom = state.worldWindFromRad;
+    const baseDirX = -Math.sin(baseWorldFrom);
+    const baseDirZ = Math.cos(baseWorldFrom);
+    const basePerpX = baseDirZ;
+    const basePerpZ = -baseDirX;
+
+    const liveTwaRad = (liveSignedTwa * Math.PI) / 180;
+    const worldTrueFrom = liveTwaRad - heading;
+    const waveFromX = Math.sin(baseWorldFrom);
+    const waveFromZ = -Math.cos(baseWorldFrom);
+
+    // Advance wind-streak drift smoothly proportional to base TWS
+    windDrift += (1.1 + state.twsKnots * 0.28) * dt;
+    const advSpeed = Math.max(2.2, state.twsKnots * KNOTS_TO_MS * 0.62);
+
+    windLinesUniforms.uBaseDir.value.set(baseDirX, baseDirZ);
+    windLinesUniforms.uBasePerp.value.set(basePerpX, basePerpZ);
+    windLinesUniforms.uWindFrom.value.set(waveFromX, waveFromZ);
+    windLinesUniforms.uBoatPos.value.set(state.boatPosX, state.boatPosZ);
     windLinesUniforms.uWaveAmp.value = waveAmp;
     windLinesUniforms.uTime.value = timeSec;
     windLinesUniforms.uDrift.value = windDrift;
-    windLinesUniforms.uTwsNorm.value = twsNorm;
+    windLinesUniforms.uBaseTws.value = state.twsKnots;
+    windLinesUniforms.uAdvSpeed.value = advSpeed;
+    windLinesUniforms.uVarOn.value = state.windVariability ? 1.0 : 0.0;
 
+    // World-anchored ocean waves scroll seamlessly beneath the boat!
     for (let i = 0; i < posAttr.count; i++) {
-      const wx = baseX[i] + waveOffsetX;
-      const wz = baseZ[i] + waveOffsetZ;
-      const proj = wx * windFromX + wz * windFromZ;
-      const cross = -wx * windFromZ + wz * windFromX;
+      const wx = baseX[i] + state.boatPosX;
+      const wz = baseZ[i] + state.boatPosZ;
+      const proj = wx * waveFromX + wz * waveFromZ;
+      const cross = -wx * waveFromZ + wz * waveFromX;
       const y =
         Math.sin(proj * 0.34 + timeSec * 1.8) * waveAmp +
         Math.cos(cross * 0.22 - timeSec * 1.2) * waveAmp * 0.45;
@@ -344,22 +455,98 @@ export function createEnvironment(scene: THREE.Scene): EnvironmentHandle {
     posAttr.needsUpdate = true;
     oceanGeo.computeVertexNormals();
 
-    // Align wake & compass ticks with boat heading
-    wakeGroup.rotation.y = heading;
-    wakeMat.opacity = Math.min(0.42, phys.boatSpeedKnots * 0.045);
+    // --- Update Curved World-Space Wake Trail behind Transom ---
+    // Stern local = (0, 0, sternZ); rotated by boat heading Y:
+    // worldOffset = (sin(h)*sternZ, cos(h)*sternZ)
+    const sinH = Math.sin(heading);
+    const cosH = Math.cos(heading);
+    const sternWX = state.boatPosX + sinH * (BOAT_DIMS.sternZ - 0.15);
+    const sternWZ = state.boatPosZ + cosH * (BOAT_DIMS.sternZ - 0.15);
+    const rightX = cosH;
+    const rightZ = -sinH;
+    const spdNorm = Math.min(1.0, phys.boatSpeedKnots / 8.5);
 
+    if (!wakeInitialized) {
+      wakeInitialized = true;
+      wakeTrail.length = 0;
+      for (let i = 0; i <= WAKE_SEGS; i++) {
+        const back = i * 0.72;
+        wakeTrail.push({
+          wx: sternWX + sinH * back,
+          wz: sternWZ + cosH * back,
+          rightX,
+          rightZ,
+          speedNorm: spdNorm,
+        });
+      }
+      lastWakePosX = sternWX;
+      lastWakePosZ = sternWZ;
+    } else {
+      // Keep head of wake pinned right at the moving transom
+      wakeTrail[0].wx = sternWX;
+      wakeTrail[0].wz = sternWZ;
+      wakeTrail[0].rightX = rightX;
+      wakeTrail[0].rightZ = rightZ;
+      wakeTrail[0].speedNorm = spdNorm;
+
+      const moved = Math.hypot(sternWX - lastWakePosX, sternWZ - lastWakePosZ);
+      if (moved >= 0.72) {
+        wakeTrail.unshift({
+          wx: sternWX,
+          wz: sternWZ,
+          rightX,
+          rightZ,
+          speedNorm: spdNorm,
+        });
+        if (wakeTrail.length > WAKE_SEGS + 1) {
+          wakeTrail.pop();
+        }
+        lastWakePosX = sternWX;
+        lastWakePosZ = sternWZ;
+      }
+    }
+
+    const wPosAttr = wakeGeo.getAttribute('position') as THREE.BufferAttribute;
+    const wColAttr = wakeGeo.getAttribute('color') as THREE.BufferAttribute;
+    const wPos = wPosAttr.array as Float32Array;
+    const wCol = wColAttr.array as Float32Array;
+    const foamR = state.toggles.darkMode ? 0.48 : 0.88;
+    const foamG = state.toggles.darkMode ? 0.82 : 0.96;
+    const foamB = 1.0;
+
+    for (let i = 0; i <= WAKE_SEGS; i++) {
+      const s = wakeTrail[Math.min(i, wakeTrail.length - 1)];
+      const f = i / WAKE_SEGS;
+      // Wake fans out smoothly behind the transom as it ages
+      const halfW = 1.05 + f * 3.1;
+      const lx = s.wx - state.boatPosX;
+      const lz = s.wz - state.boatPosZ;
+      const fade = Math.pow(1 - f, 1.45) * Math.min(1, s.speedNorm * 1.15);
+
+      const idx0 = i * 2 * 3;
+      const idx1 = (i * 2 + 1) * 3;
+      wPos[idx0] = lx - s.rightX * halfW;
+      wPos[idx0 + 1] = 0.065;
+      wPos[idx0 + 2] = lz - s.rightZ * halfW;
+      wPos[idx1] = lx + s.rightX * halfW;
+      wPos[idx1 + 1] = 0.065;
+      wPos[idx1 + 2] = lz + s.rightZ * halfW;
+
+      wCol[idx0] = foamR * fade;
+      wCol[idx0 + 1] = foamG * fade;
+      wCol[idx0 + 2] = foamB * fade;
+      wCol[idx1] = foamR * fade;
+      wCol[idx1 + 1] = foamG * fade;
+      wCol[idx1 + 2] = foamB * fade;
+    }
+    wPosAttr.needsUpdate = true;
+    wColAttr.needsUpdate = true;
+    wakeMat.opacity = Math.min(0.45, 0.14 + spdNorm * 0.32);
+
+    // --- 3D Water Compass Ring ---
     compassGroup.visible = state.toggles.compass;
     if (compassGroup.visible) {
       tickGroup.rotation.y = heading;
-
-      // True wind world angle: wind blows FROM worldWindFromRad
-      // Remember: in our convention, boat yaw `heading` rotates bow (0,0,-1) to (-sin(h), 0, -cos(h)).
-      // And in boat frame, wind FROM signedTwa is (sin(twa), 0, -cos(twa)).
-      // Rotating that local vector by boat yaw `heading`:
-      // worldX = sin(twa)*cos(h) - cos(twa)*sin(h) = sin(twa - h)
-      // worldZ = -sin(twa)*sin(h) - cos(twa)*cos(h) = -cos(twa - h)
-      // Let worldAngle = signedTwa - heading! (Let's check: when heading = 0, worldAngle = signedTwa.
-      // When boat turns right/starboard by -delta heading, signedTwa decreases by delta -> worldAngle stays constant!)
       const awaRad = (phys.signedAwaDeg * Math.PI) / 180;
       const worldAppFrom = awaRad - heading;
 
@@ -380,7 +567,6 @@ function buildWindArrow(colorHex: number, length: number): THREE.Group {
     side: THREE.DoubleSide,
   });
 
-  // Shaft + arrowhead pointing toward +Z (inward toward boat when placed at -Z)
   const shaftLen = length * 0.68;
   const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, shaftLen), mat);
   shaft.position.z = -length * 0.16;
@@ -397,7 +583,6 @@ function buildWindArrow(colorHex: number, length: number): THREE.Group {
 }
 
 function positionArrowOnRing(arrow: THREE.Group, worldFromAngle: number, radius: number) {
-  // Position at angle worldFromAngle (x = sin(a)*r, z = -cos(a)*r), pointing INWARD toward origin
   const x = Math.sin(worldFromAngle) * radius;
   const z = -Math.cos(worldFromAngle) * radius;
   arrow.position.set(x, 0.08, z);

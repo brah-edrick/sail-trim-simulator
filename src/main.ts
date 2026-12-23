@@ -2,7 +2,15 @@ import './styles.css';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { LiveSailTelemetry, SailPhysicsEngine } from './engine/sailEngine';
-import { createInitialState, degToRad, radToDeg, solvePhysics, wrapAngleRad } from './physics';
+import {
+  createInitialState,
+  degToRad,
+  radToDeg,
+  solvePhysics,
+  stepAutoTrim,
+  wrapAngleRad,
+} from './physics';
+import { KNOTS_TO_MS } from './engine/windModel';
 import { createBoatScene } from './scene/boat';
 import { createControlLinesVisualizer } from './scene/controlLines';
 import { createEnvironment } from './scene/environment';
@@ -242,20 +250,92 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+// --- Keyboard Helm Steering (A = Turn Left/Port, D = Turn Right/Starboard) ---
+const heldKeys = new Set<string>();
+let steerSmooth = 0;
+
+function isTypingTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'a' || k === 'd') {
+    heldKeys.add(k);
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  const k = e.key.toLowerCase();
+  if (k === 'a' || k === 'd') {
+    heldKeys.delete(k);
+  }
+});
+
+window.addEventListener('blur', () => {
+  heldKeys.clear();
+});
+
 // --- Main Animation Loop ---
 const clock = new THREE.Clock();
 let elapsed = 0;
+let lastBoatSpeedKnots = 6.5;
+
+function stepBoatNavigation(dt: number) {
+  const rawSteer = (heldKeys.has('a') ? 1 : 0) - (heldKeys.has('d') ? 1 : 0);
+  if (rawSteer !== 0 && state.maneuver.active) {
+    // Manual helm input takes immediate control from automated Tack/Gybe
+    state.maneuver.active = false;
+  }
+
+  // Smooth helm servo response so turning feels weighty & authentic
+  const steerAlpha = 1 - Math.exp(-dt * 7.5);
+  steerSmooth += (rawSteer - steerSmooth) * steerAlpha;
+  if (Math.abs(steerSmooth) < 0.002 && rawSteer === 0) steerSmooth = 0;
+  state.steerInput = steerSmooth;
+
+  if (!state.maneuver.active && Math.abs(steerSmooth) > 0.002) {
+    // Rudder authority scales realistically with boat speed through the water
+    const turnAuthority = Math.max(0.32, Math.min(1.25, 0.34 + (lastBoatSpeedKnots / 7.2) * 0.68));
+    const turnRateRad = degToRad(29) * turnAuthority;
+    state.boatHeadingRad = wrapAngleRad(state.boatHeadingRad + steerSmooth * turnRateRad * dt);
+    // Keep base world wind fixed while boat turns -> TWA updates naturally (even through tacks & gybes!)
+    const nextTwaDeg = radToDeg(wrapAngleRad(state.worldWindFromRad + state.boatHeadingRad));
+    // Avoid dead 0.000 sign ambiguity
+    state.signedTwaDeg = Math.abs(nextTwaDeg) < 0.2 ? (nextTwaDeg >= 0 ? 0.2 : -0.2) : nextTwaDeg;
+    if (Math.abs(state.signedTwaDeg) < 140) {
+      state.wingOnWing = false;
+    }
+  }
+
+  // Boat continuously sails forward through the water at its live speed along its current heading!
+  // Bow points along (-sin(heading), 0, -cos(heading))
+  const spdMs = lastBoatSpeedKnots * KNOTS_TO_MS;
+  state.boatPosX += -Math.sin(state.boatHeadingRad) * spdMs * dt;
+  state.boatPosZ += -Math.cos(state.boatHeadingRad) * spdMs * dt;
+}
 
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   elapsed += dt;
 
-  // 1. Advance Tack/Gybe animation if active
+  // 1. Advance Tack/Gybe animation OR manual A/D helm steering + continuous forward boat movement!
   stepManeuver(dt);
+  stepBoatNavigation(dt);
 
-  // 2. Solve rig kinematics & baseline wind/polar state
-  const phys = solvePhysics(state, elapsed);
+  // 2. Solve rig kinematics & localized wind/polar state at boat's live world position
+  let phys = solvePhysics(state, elapsed);
+
+  // 2b. Continuous Auto-Trim: smoothly trims active sails to the boat's current course & localized wind!
+  if (state.autoTrim) {
+    stepAutoTrim(state, phys.absTwaDeg, phys.effectiveTwsKnots, dt);
+    phys = solvePhysics(state, elapsed);
+  }
+  lastBoatSpeedKnots = phys.boatSpeedKnots;
 
   // 3. Apply boat world heading & update rigid hull/rig/boom BEFORE cloth physics so pins match exact spar positions!
   boat.root.rotation.y = state.boatHeadingRad;
