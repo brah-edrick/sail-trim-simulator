@@ -294,10 +294,11 @@ export function clampSpinVertexOutOfForetriangle(
   const minClearance = 0.28 * headFade;
   const dx = x - fx;
 
-  // Foretriangle keep-out: the foretriangle is the centerline plane between forestay & mast.
+  // Foretriangle keep-out: the foretriangle is the narrow centerline plane between forestay & mast.
   // At dx = 0 (forestay), z MUST stay strictly forward of (fz - minClearance).
-  // Outside the bow beam (|dx| >= 1.5m), opens freely aft so reaching Asym & Sym clews & leeches are never pinched forward!
-  const zLimit = fz - minClearance + 2.4 * dx * dx;
+  // Outside the narrow foretriangle (|dx| >= 1.2m, along the leeward side decks & cockpit), opens freely
+  // past the transom so hard-sheeted spinnaker clews & leeches are NEVER slammed forward!
+  const zLimit = fz - minClearance + 6.5 * dx * dx;
   const outZ = z > zLimit ? zLimit : z;
 
   // Also keep spinnaker foot clear above the foredeck/bowsprit
@@ -1927,11 +1928,18 @@ function solveSpinnaker(
   const maxFootChord = sfMeters * (isSym ? 0.86 : 0.82);
   const maxLeechChord = sleMax * 0.96;
 
-  // Helper: clamp any candidate clew strictly inside hull gunwale, foot chord sphere, and leech chord sphere
+  // Helper: clamp any candidate clew strictly outside shrouds/hull gunwale, foot chord sphere, and leech chord sphere
   const clampClewToSailEnvelope = (cx: number, cy: number, cz: number): [number, number, number] => {
     let x = cx, y = cy, z = cz;
-    if (Math.abs(x) < 1.52 && z > BOAT_DIMS.bowZ + 1.4) {
-      x = leewardSign * 1.52;
+    // Spinnaker sheets run OUTSIDE the shrouds; keep clew cleanly outside the chainplates/rail forward of the cockpit
+    // and smoothly tapering to the stern block aft of the shrouds (prevents shroud-detour rope lengthening at >84% trim!)
+    const shroudZ = BOAT_DIMS.mastBaseZ + BOAT_DIMS.shroudChainplateZOffset;
+    if (z > BOAT_DIMS.bowZ + 1.4) {
+      const aftBlend = smoothstep(shroudZ + 0.4, BOAT_DIMS.sternBlockZ - 0.5, z);
+      const minAbsX = lerp(BOAT_DIMS.shroudChainplateX + 0.14, BOAT_DIMS.sternBlockX + 0.08, aftBlend);
+      if (Math.abs(x) < minAbsX) {
+        x = leewardSign * minAbsX;
+      }
     }
     const dxTC = x - tackLocal[0], dyTC = y - tackLocal[1], dzTC = z - tackLocal[2];
     const distTC = Math.hypot(dxTC, dyTC, dzTC);

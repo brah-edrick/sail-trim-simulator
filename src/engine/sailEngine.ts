@@ -1108,13 +1108,13 @@ export class SailPhysicsEngine {
       sp.clewLocal[2] - sheetLead[2]
     );
     const extraEaseSlack = clamp((0.28 - state.spinnaker.spinSheet) / 0.28, 0, 1) * 0.28;
-    const tightStrapScale = 1.0 + extraEaseSlack - clamp((state.spinnaker.spinSheet - 0.64) / 0.36, 0, 1) * 0.20;
+    const tightStrapScale = 1.0 + extraEaseSlack - clamp((state.spinnaker.spinSheet - 0.64) / 0.36, 0, 1) * 0.22;
     const gybeSlackBonus = isAsymGybe
       ? Math.sin(Math.PI * state.maneuver.progress) * 5.2
       : isSymDipGybe
         ? Math.sin(Math.PI * state.maneuver.progress) * 2.4
         : 0;
-    const activeSheetLen = Math.max(0.85, rawSheetDist * tightStrapScale + gybeSlackBonus);
+    const activeSheetLen = Math.max(0.45, rawSheetDist * tightStrapScale + gybeSlackBonus);
 
     tethers.push({
       nodeIndex: clewIdx,
