@@ -1175,7 +1175,10 @@ export class SailPhysicsEngine {
         yOnly: true,
       });
     } else {
-      const sheetStrap = clamp((state.spinnaker.spinSheet - 0.68) * 2.4, 0, 0.85) * dipReattachRamp;
+      // Only engage rigid strap pin when the kite actually has positive fill/pressure; when collapsed,
+      // release strap to the unilateral rope tether so the clew can drop, slacken, whip, and snap taut!
+      const fillStrapGate = clamp((this.spinSim.totals.cavityPressure - 0.12) / 0.34, 0, 1);
+      const sheetStrap = clamp((state.spinnaker.spinSheet - 0.68) * 2.4, 0, 0.85) * dipReattachRamp * fillStrapGate;
       if (sheetStrap > 0.04) {
         pins.push({
           nodeIndex: clewIdx,
@@ -1229,7 +1232,7 @@ export class SailPhysicsEngine {
       pos[i3 + 1] = Math.max(BOAT_DIMS.deckY + 0.35, cy);
       pos[i3 + 2] = cz;
 
-      if (symWallFade > 0.01 && v < 0.90) {
+      if (isSymDipGybe && v < 0.92) {
         const forestayTop = getMastPoint(rig, rig.forestayMastT);
         if (pos[i3 + 1] <= forestayTop[1]) {
           const stayT = clamp((pos[i3 + 1] - BOAT_DIMS.forestayDeckY) / Math.max(0.1, forestayTop[1] - BOAT_DIMS.forestayDeckY), 0, 1);

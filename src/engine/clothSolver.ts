@@ -130,6 +130,9 @@ export class SailClothSim {
   readonly cavityFlowV: Float32Array;
   private readonly cavityRamSrc: Float32Array;
   private readonly cavityExposed: Float32Array;
+  // Persistent bi-stable spinnaker collapse state (0 = open & pressurized dome, 1 = collapsed / folded / thrashing)
+  // Models real parachute/spinnaker mouth-buckling hysteresis: collapses fast, resists re-inflation until clean!
+  private spinCollapseState = 0;
 
   // Triangle index list (matches Three.js grid BufferGeometry!)
   readonly indices: Uint16Array;
@@ -605,6 +608,7 @@ export class SailClothSim {
     this.oscEnergy.fill(0);
     this.cavityCpField.fill(0);
     this.cavityTargetCp.fill(0);
+    this.spinCollapseState = 0;
     this.renderPos.set(this.pos);
   }
 
@@ -897,9 +901,13 @@ export class SailClothSim {
             this.oscEnergy[idx] = 0;
             continue;
           }
-          // Never suppress genuine aerodynamic luffing/flogging waves on Main/Genoa!
-          if (this.kind !== 'spinnaker' && this.vertexFlowState[idx] < -0.25) {
-            this.oscEnergy[idx] *= 0.65;
+          // Never suppress genuine aerodynamic luffing/flogging waves on Main/Genoa OR a curling/collapsing spinnaker!
+          // (Keep oscEnergy active ONLY on steady attached flying sails so attached flight stays 100% jitter-free!)
+          if (
+            this.vertexFlowState[idx] < -0.20 ||
+            (this.kind === 'spinnaker' && this.spinCollapseState > 0.25)
+          ) {
+            this.oscEnergy[idx] *= 0.60;
             continue;
           }
           const i3 = idx * 3;
@@ -1171,41 +1179,107 @@ export class SailClothSim {
 
       let bowlDepthSum = 0;
       let inflowSum = 0;
-      let curlLeakSum = 0;
+      let aeroLeakSum = 0;
       let hookSum = 0;
+      let backFaceFracSum = 0;
       let nRows = 0;
 
       const midCol = Math.floor(this.segU / 2);
+      const luffQuarterCol = Math.max(2, Math.floor(this.segU * 0.24));
       for (let iv = Math.max(2, Math.floor(this.segV * 0.2)); iv <= Math.min(this.segV - 2, Math.floor(this.segV * 0.8)); iv++) {
         const vFrac = iv / this.segV;
         if (vFrac > this.snuffBottomV - 0.04) continue;
         const iL = this.nodeIndex(0, iv) * 3;
+        const iQ = this.nodeIndex(luffQuarterCol, iv) * 3;
         const iM = this.nodeIndex(midCol, iv) * 3;
         const iT = this.nodeIndex(this.segU, iv) * 3;
         const chLen = Math.max(0.2, Math.hypot(this.pos[iT] - this.pos[iL], this.pos[iT + 2] - this.pos[iL + 2]));
         const midDx = this.pos[iM] - (this.pos[iL] + this.pos[iT]) * 0.5;
         const midDz = this.pos[iM + 2] - (this.pos[iL + 2] + this.pos[iT + 2]) * 0.5;
         const bulge = midDx * stripOutX[iv] + midDz * stripOutZ[iv];
-        bowlDepthSum += clamp(bulge / chLen, 0, 0.48);
+        // Allow negative bulge detection (luff/belly folding INWARD into the bowl!)
+        bowlDepthSum += clamp(bulge / chLen, -0.22, 0.48);
 
-        inflowSum += clamp(Math.sin((stripAoADeg[iv] * Math.PI) / 180), 0, 1);
-        // Real spinnaker luff-leak sensitivity: once chord AoA drops below ~16-22° on a cambered nylon kite
-        // (or leading-edge entry turns past the wind), air spills out the curling luff & vents the cavity!
-        const aoaLeak = clamp((16.5 - stripAoADeg[iv]) / 8.0, 0, 1);
+        // Measure actual forward-quarter luff bulge: when the luff folds inward (qBulge < 0), the mouth collapses!
+        const qDx = this.pos[iQ] - lerp(this.pos[iL], this.pos[iT], luffQuarterCol / this.segU);
+        const qDz = this.pos[iQ + 2] - lerp(this.pos[iL + 2], this.pos[iT + 2], luffQuarterCol / this.segU);
+        const qBulge = (qDx * stripOutX[iv] + qDz * stripOutZ[iv]) / chLen;
+        const foldInward = clamp((0.02 - qBulge) / 0.08, 0, 1);
+        backFaceFracSum += foldInward;
+
+        inflowSum += clamp(Math.sin(((stripAoADeg[iv] - 4.0) * Math.PI) / 180), 0, 1);
+
+        // Real deeply-cambered spinnaker luff-leak sensitivity:
+        // - Clean ideal trim flies rock-steady right near the edge of curling (narrow ~10-14% trim groove!).
+        // - Easing ~10-15% past ideal or heading up 10-15° drops chord AoA < 19° or entry < -4.5°, curling the
+        //   upper luff inward and rapidly dumping cavity pressure into violent thrashing!
+        // - Once collapsed (spinCollapseState -> 1), hysteresis raises the refill threshold by +6.5°, so the
+        //   collapsed kite refuses to pop back open until trimmed cleanly back into positive airflow!
+        const hystMarginDeg = this.spinCollapseState * 6.5;
+        const aoaLeak = clamp((19.0 + hystMarginDeg - stripAoADeg[iv]) / 7.5, 0, 1);
         const entryLeak =
-          stripAoADeg[iv] < 22 && windCtx.absTwaDeg < 156
-            ? clamp((-24 - stripLuffEntryAoADeg[iv]) / 16, 0, 1) * clamp((22 - stripAoADeg[iv]) / 7.0, 0, 1)
+          stripAoADeg[iv] < 29 + hystMarginDeg && windCtx.absTwaDeg < 164
+            ? clamp((-4.5 + hystMarginDeg * 0.85 - stripLuffEntryAoADeg[iv]) / 14.0, 0, 1) *
+              clamp((29 + hystMarginDeg - stripAoADeg[iv]) / 10.0, 0, 1)
             : 0;
-        curlLeakSum += Math.max(aoaLeak, entryLeak);
+        aeroLeakSum += Math.max(aoaLeak, entryLeak);
         hookSum += stripLeechHook[iv];
         nRows++;
       }
 
       const avgBowl = nRows > 0 ? bowlDepthSum / nRows : 0.18;
       const avgHook = nRows > 0 ? hookSum / nRows : 0;
-      spinLuffLeak = nRows > 0 ? curlLeakSum / nRows : 0;
-      const captureFactor = clamp(avgBowl / 0.19, 0.28, 1.25);
-      const luffRetention = clamp(1 - spinLuffLeak * 1.48, 0, 1);
+      const avgInwardFold = nRows > 0 ? backFaceFracSum / nRows : 0;
+      const avgRowInflow = nRows > 0 ? inflowSum / nRows : 0;
+      const aeroLeak = nRows > 0 ? aeroLeakSum / nRows : 0;
+      // Combine aerodynamic leak with inward geometric fold (while keeping aeroLeak separate for recovery check
+      // so a thrashing folded kite CAN recover once the crew trims cleanly back past the hysteresis margin!)
+      spinLuffLeak = Math.max(aeroLeak, avgInwardFold * 0.72 * (1 - clamp((0.14 - aeroLeak) / 0.14, 0, 0.75)));
+
+      // Update persistent bi-stable collapse state:
+      // - Collapses FAST (0.14-0.26s) once luff leaks/folds or cavity pressure collapses
+      // - Recovers SLOWLY (1.0-2.4s) ONLY when aerodynamic incidence is genuinely clean (aeroLeak < 0.16)
+      //   so partial re-trim stays collapsed & thrashing, while full trim gradually catches air and pops open!
+      const freeSpdNow = Math.sqrt(freeSpdSq);
+      const prevCavNorm = clamp(this.totals.cavityPressure, 0, 1);
+      const canRecover = aeroLeak < 0.16 && avgRowInflow > 0.34;
+      const collapseTrigger = clamp(
+        Math.max(
+          clamp((aeroLeak - 0.20) / 0.34, 0, 1),
+          !canRecover ? clamp((avgInwardFold - 0.35) / 0.35, 0, 1) : 0,
+          !fastCavityWarmup && !canRecover && prevCavNorm < 0.18 ? clamp((0.18 - prevCavNorm) / 0.14, 0, 1) : 0
+        ),
+        0,
+        1
+      );
+      const targetCollapse =
+        collapseTrigger > 0.25
+          ? clamp(collapseTrigger * 1.15, 0, 1)
+          : canRecover
+            ? 0
+            : Math.max(this.spinCollapseState * 0.96, collapseTrigger);
+      if (fastCavityWarmup) {
+        this.spinCollapseState = collapseTrigger > 0.42 ? collapseTrigger : 0;
+      } else {
+        const clothWt = 0.72 + (this.config.arealDensityKgM2 / 0.060) * 0.45;
+        const tauCollapse = clamp(1.15 / Math.max(2.2, freeSpdNow), 0.12, 0.28);
+        // Re-filling from collapsed takes real time (1.2-2.6s) while the mouth peels open and catches wind!
+        const tauRecover = clamp((8.8 / Math.max(2.0, freeSpdNow)) * clothWt, 0.95, 2.8);
+        const cAlpha =
+          targetCollapse >= this.spinCollapseState
+            ? 1 - Math.exp(-tickDt / tauCollapse)
+            : 1 - Math.exp(-tickDt / tauRecover);
+        this.spinCollapseState += (targetCollapse - this.spinCollapseState) * cAlpha;
+      }
+
+      // NO free-inflation floor when poorly trimmed! Only when cleanly trimmed (canRecover) can a tiny mouth
+      // opening seed gradual re-inflation from a collapsed state!
+      const cleanSeed = canRecover
+        ? lerp(0.36, 0.18, this.spinCollapseState) * clamp((avgRowInflow - 0.28) / 0.32, 0, 1)
+        : 0;
+      const rawCapture = clamp((avgBowl - 0.025) / 0.165, 0, 1.24);
+      const captureFactor = Math.max(rawCapture, cleanSeed) * lerp(1.0, 0.34, this.spinCollapseState);
+      const luffRetention = clamp(1 - spinLuffLeak * 1.75, 0, 1) * clamp(1 - this.spinCollapseState * 0.72, 0.12, 1);
 
       // Over-sheeting leech-exit choke: triggers cleanly whenever sheeted significantly tighter than optimal for AWA!
       const awaEstDeg = Math.abs(
@@ -1227,7 +1301,8 @@ export class SailClothSim {
       let stagVSum = 0;
       for (let iv = 0; iv < this.rows; iv++) {
         const vFrac = iv / this.segV;
-        const rowInflow = clamp(Math.sin((stripAoADeg[iv] * Math.PI) / 180), 0, 1);
+        // Pure inflow (NO 0.28 artificial floor! Zero incidence -> zero ram pressure!)
+        const rowInflow = clamp(Math.sin(((stripAoADeg[iv] - 4.0) * Math.PI) / 180), 0, 1);
         const inSock = vFrac > this.snuffBottomV - 0.02;
         for (let iu = 0; iu < this.cols; iu++) {
           const idx = iv * this.cols + iu;
@@ -1246,9 +1321,9 @@ export class SailClothSim {
           const uFrac = iu / this.segU;
           const bellyWeight = 0.65 + 0.35 * Math.sin(Math.PI * uFrac) * Math.sin(Math.PI * vFrac);
           const ramCp =
-            0.84 *
+            0.96 *
             captureFactor *
-            (0.28 + 0.72 * rowInflow) *
+            rowInflow *
             locQRatio *
             exposed *
             bellyWeight *
@@ -1312,8 +1387,11 @@ export class SailClothSim {
       // crisp in heavy breeze), while venting/collapsing dumps pressure 3–4× faster when the luff curls or blankets!
       const freeSpd = Math.sqrt(freeSpdSq);
       const clothWtFactor = 0.72 + (this.config.arealDensityKgM2 / 0.060) * 0.45;
-      const tauFill = clamp((5.4 / Math.max(1.8, freeSpd)) * clothWtFactor, 0.38, 2.4);
-      const tauVent = clamp(1.45 / Math.max(2.0, freeSpd), 0.14, 0.36);
+      // Filling a collapsed dome takes real volumetric time (slower when starting from collapsed state!),
+      // while venting/collapsing dumps cavity pressure 4-6× faster!
+      const collapseSlowdown = 1 + this.spinCollapseState * 1.15;
+      const tauFill = clamp((6.8 / Math.max(1.8, freeSpd)) * clothWtFactor * collapseSlowdown, 0.55, 3.4);
+      const tauVent = clamp(1.10 / Math.max(2.0, freeSpd), 0.10, 0.28);
       const fillAlpha = fastCavityWarmup ? 1.0 : 1 - Math.exp(-tickDt / tauFill);
       const ventAlpha = fastCavityWarmup ? 1.0 : 1 - Math.exp(-tickDt / tauVent);
       for (let i = 0; i < this.nodeCount; i++) {
@@ -1448,14 +1526,24 @@ export class SailClothSim {
           : 0.28 + 1.28 * Math.sin(Math.PI * Math.pow(clamp(uMid, 0.02, 0.98), suctionExp));
 
       const luffThresholdDeg =
-        this.kind === 'spinnaker' ? 12.5 : this.kind === 'genoa' ? 10.5 : 10.0;
+        this.kind === 'spinnaker' ? 16.5 + this.spinCollapseState * 6.5 : this.kind === 'genoa' ? 10.5 : 10.0;
       const stallThresholdDeg = this.kind === 'spinnaker' ? 58 : 28;
 
+      // Local 3D surface incidence against true outward normal:
+      // On a spinnaker, when wind hits the CONVEX/OUTSIDE face (localCosN < 0), it physically slams
+      // the cloth inward and folds the luff back into the bowl (true FSI buckling feedback)!
+      const localCosN = (rvx * lnx + rvy * lny + rvz * lnz) / relSpd;
+
       // Smooth continuous aerodynamic pressure across attached / stall / luff / wake regimes
-      // (eliminates hard step discontinuities that previously caused slow limit-cycle sail vibration!)
-      const liftFactor = isDownwindDrag
-        ? clamp(0.62 + 0.72 * sinChordA, 0.42, 1.35)
-        : clamp(0.32 + 2.8 * sinChordA, 0.32, 1.42);
+      // On a spinnaker there is NO rigid mast/stay holding an airfoil, so lift drops cleanly to 0 at low AoA!
+      const liftFactor =
+        this.kind === 'spinnaker'
+          ? isDownwindDrag
+            ? clamp(0.18 + 1.15 * Math.max(0, sinChordA - 0.06), 0.0, 1.35)
+            : clamp(2.95 * Math.max(0, sinChordA - 0.08), 0.0, 1.42)
+          : isDownwindDrag
+            ? clamp(0.62 + 0.72 * sinChordA, 0.42, 1.35)
+            : clamp(0.32 + 2.8 * sinChordA, 0.32, 1.42);
       const attachedCp = liftFactor * airfoilSuction;
       const stallBlend = isDownwindDrag
         ? 0
@@ -1471,27 +1559,25 @@ export class SailClothSim {
         baseCp *= 0.68;
       }
 
-      // Smooth luffing / negative-incidence blend (gradual transition over ~4.5 deg instead of binary cliff!)
-      // - Soft luff (pinching / slight header): inward reverse-camber luff bubble in forward 38% pulsing visibly!
-      // - Full luff (eased sheet / in irons): dramatic traveling S-wave flogging rolling luff -> leech!
+      // Smooth luffing / negative-incidence blend
       const luffBlend = clamp(
-        (luffThresholdDeg + 1.8 - chordAoADeg) / (this.kind === 'spinnaker' ? 6.0 : 4.2),
+        (luffThresholdDeg + 2.0 - chordAoADeg) / (this.kind === 'spinnaker' ? 7.5 : 4.2),
         0,
         1
       );
       if (luffBlend > 0.01) {
         const deficit = clamp(
-          (luffThresholdDeg + 1.2 - chordAoADeg) / (this.kind === 'spinnaker' ? 18 : 9.0),
+          (luffThresholdDeg + 1.5 - chordAoADeg) / (this.kind === 'spinnaker' ? 16.0 : 9.0),
           0,
-          1.45
+          1.55
         );
-        const luffEdgeMask = Math.pow(clamp(1 - uMid / 0.44, 0, 1), 1.25);
+        const luffEdgeMask = Math.pow(clamp(1 - uMid / 0.48, 0, 1), 1.15);
         if (this.kind === 'spinnaker') {
-          const midFlog = Math.sin(uMid * 9 - windCtx.timeSec * 9.5 + vMid * 4.5) * 0.24 * deficit;
+          // Real violent nylon flogging & inward buckling when a spinnaker luffs!
           const luffCp =
-            uMid < 0.38
-              ? -0.90 * deficit * luffEdgeMask + midFlog * 0.35
-              : Math.max(-0.18, 0.35 * (1 - deficit * 0.75) * airfoilSuction + midFlog);
+            uMid < 0.44
+              ? -1.25 * deficit * luffEdgeMask
+              : Math.max(-0.35, 0.16 * (1 - deficit * 1.15) * airfoilSuction);
           baseCp = lerp(baseCp, luffCp, luffBlend);
         } else {
           // Real traveling cloth wave propagating aft at ~11 rad/s (faster in strong breeze) + inward luff bubble!
@@ -1510,43 +1596,53 @@ export class SailClothSim {
               : aftResidual + flogOsc;
           baseCp = lerp(baseCp, luffCp, luffBlend);
         }
-        if (luffBlend > 0.42 && (uMid < 0.40 || deficit > 0.52)) {
+        if (luffBlend > 0.38 && (uMid < 0.44 || deficit > 0.42)) {
           flowState = -1;
         }
       }
 
-      // Smooth spinnaker leading-edge luff curl blend:
-      // On a deeply cambered nylon kite, easing the sheet so chordAoA drops below ~20° causes the upper
-      // curved luff to turn past the wind -> curls inward first, then propagates cavity-dump collapse!
+      // Real spinnaker leading-edge luff curl & local 3D back-face wind slap:
+      // Starts curling as soon as luff entry incidence approaches 0° (+2.5°.. -16°) OR wind directly strikes
+      // the convex front face of the cloth (localCosN < -0.04)! Upper luff curls FIRST, folding inward!
       let spinCurlBlend = 0;
-      if (
-        this.kind === 'spinnaker' &&
-        uMid < 0.36 &&
-        vMid > 0.14 &&
-        vMid < 0.94 &&
-        windCtx.absTwaDeg < 158
-      ) {
-        const chordGate = clamp((20.5 - chordAoADeg) / 6.5, 0, 1);
-        const entryGate = clamp((-22 - entryAoADeg) / 16, 0, 1);
-        // Upper luff (v = 0.55..0.85) curls FIRST just like a real spinnaker!
-        const heightBias = 0.82 + 0.32 * clamp((vMid - 0.25) / 0.55, 0, 1);
-        spinCurlBlend = clamp(chordGate * entryGate * heightBias, 0, 1);
-        if (spinCurlBlend > 0.02) {
-          const edgeMask = Math.pow(clamp(1 - uMid / 0.38, 0, 1), 1.15);
-          const ripple = Math.sin(windCtx.timeSec * 6.5 + vMid * 6) * 0.07;
-          const curlCp = -0.88 * (0.28 + 0.95 * entryGate) * edgeMask + ripple * spinCurlBlend;
-          baseCp = lerp(baseCp, curlCp, spinCurlBlend);
-          if (spinCurlBlend > 0.36) flowState = -1;
+      if (this.kind === 'spinnaker' && vMid > 0.10 && vMid < 0.95) {
+        if (uMid < 0.42 && windCtx.absTwaDeg < 164) {
+          const hyst = this.spinCollapseState * 6.0;
+          const chordGate = clamp((28.0 + hyst - chordAoADeg) / 10.0, 0, 1);
+          const entryGate = clamp((-4.5 + hyst * 0.85 - entryAoADeg) / 14.0, 0, 1);
+          // Upper luff (v = 0.50..0.85) curls FIRST just like a real spinnaker!
+          const heightBias = 0.85 + 0.35 * clamp((vMid - 0.22) / 0.55, 0, 1);
+          spinCurlBlend = clamp(chordGate * entryGate * heightBias, 0, 1);
+          if (spinCurlBlend > 0.02) {
+            const edgeMask = Math.pow(clamp(1 - uMid / 0.44, 0, 1), 1.05);
+            const curlCp = -1.20 * (0.32 + 1.05 * entryGate) * edgeMask;
+            baseCp = lerp(baseCp, curlCp, spinCurlBlend);
+            if (spinCurlBlend > 0.30) flowState = -1;
+          }
+        }
+        // True 3D back-face wind impingement: whenever wind hits the convex outside of the luff/forward fold,
+        // it actively pushes the fold DEEPER inward (positive-feedback collapse buckling)!
+        if (localCosN < -0.06 && uMid < 0.68 && (spinCurlBlend > 0.12 || luffBlend > 0.12 || this.spinCollapseState > 0.15)) {
+          const backFaceStr = Math.pow(clamp((-localCosN - 0.06) / 0.55, 0, 1), 0.85);
+          const backFaceMask = lerp(1.0, 0.35, uMid / 0.68);
+          baseCp -= 1.35 * backFaceStr * backFaceMask;
+          if (backFaceStr > 0.22) flowState = -1;
         }
       }
 
       // Real aerodynamic cavity-dump collapse propagation:
-      // Once >= 22% of the spinnaker luff folds inward (spinLuffLeak), caught air vents out the front,
-      // extinguishing positive inflation across the entire canopy so real gravity + sheet weight drops the kite!
-      if (this.kind === 'spinnaker' && spinLuffLeak > 0.22) {
-        const dumpFrac = clamp((spinLuffLeak - 0.22) / 0.42, 0, 1);
-        baseCp *= lerp(1.0, 0.0, dumpFrac);
-        if (dumpFrac > 0.58 && uMid < 0.58) {
+      // Once the luff folds inward (spinLuffLeak > 0.20) or collapseState rises, positive inflation vents away —
+      // NEVER zero out negative inward-folding pressure so the wind keeps collapsing & whipping the kite!
+      if (this.kind === 'spinnaker' && (spinLuffLeak > 0.20 || this.spinCollapseState > 0.22)) {
+        const dumpFrac = clamp(
+          Math.max((spinLuffLeak - 0.20) / 0.36, (this.spinCollapseState - 0.22) / 0.55),
+          0,
+          1
+        );
+        if (baseCp > 0) {
+          baseCp *= lerp(1.0, 0.0, dumpFrac);
+        }
+        if (dumpFrac > 0.45 && uMid < 0.70) {
           flowState = -1;
         }
       }
@@ -1626,49 +1722,75 @@ export class SailClothSim {
       // Also bleed external positive pressure smoothly by volumetric cavity fill state during re-inflation
       // so a freshly un-collapsed kite cannot snap full instantaneously before air fills the canopy!
       if (this.kind === 'spinnaker' && cpPressure > 0 && !fastCavityWarmup) {
-        const volFillGate = clamp(0.28 + (triCavCp / 0.40) * 0.72, 0.28, 1.0);
-        cpPressure *= volFillGate;
+        const volFillGate = clamp(0.05 + (triCavCp / 0.42) * 0.95, 0.05, 1.0);
+        cpPressure *= volFillGate * clamp(1 - this.spinCollapseState * 0.72, 0.14, 1.0);
+      }
+
+      // Real High-Energy Ripstop Nylon Thrashing & Flogging when a spinnaker curls, collapses, or blows out!
+      // Driven by unsteady Kármán vortex shedding & traveling whip waves along the slack nylon sheet —
+      // zero when attached & filled, violent & visceral when collapsed in breeze!
+      let spinThrashLevel = 0;
+      if (this.kind === 'spinnaker' && !fastCavityWarmup) {
+        const rawUnstable = Math.max(
+          luffBlend * 0.95,
+          spinCurlBlend * 0.85,
+          clamp((this.spinCollapseState - 0.18) / 0.62, 0, 1)
+        );
+        // Shadowed/blanketed kite behind main still buffets softly in wake eddies, while exposed collapsed
+        // nylon thrashes violently in full apparent wind!
+        const windExpose = clamp(1 - wSample.shadowFactor * 0.65, 0.25, 1.0);
+        spinThrashLevel = clamp(rawUnstable * windExpose, 0, 1);
+        if (spinThrashLevel > 0.04) {
+          const wFreq1 = 10.5 + clamp(relSpd * 0.72, 0, 8.5);
+          const wFreq2 = wFreq1 * 1.68;
+          const wSlow = 4.6 + clamp(relSpd * 0.25, 0, 3.0);
+          // Multi-mode traveling nylon whip waves propagating luff -> leech with vertical phase shear
+          const wave1 = Math.sin(uMid * 9.5 - windCtx.timeSec * wFreq1 + vMid * 4.4);
+          const wave2 = 0.52 * Math.sin(uMid * 16.5 - windCtx.timeSec * wFreq2 - vMid * 3.1);
+          const billow = 0.65 * Math.sin(vMid * 5.8 - windCtx.timeSec * wSlow + uMid * 3.5);
+          // Free edges (leech, foot, curling luff) whip far harder than the head pin!
+          const freeAmpMask = (0.45 + 0.75 * Math.sin(Math.PI * clamp(vMid, 0.05, 0.95))) * (0.65 + 0.55 * uMid);
+          const whipCp = (wave1 + wave2 + billow) * 1.45 * spinThrashLevel * freeAmpMask;
+          cpPressure += whipCp;
+        }
       }
 
       // Physically grounded orientation- & flow-regime-aware normal aerodynamic damping (FSI added-air resistance):
-      // - Attached / pressurized canopies experience real unsteady-lift damping (~ρ V A v_n) from Δα = -v_n/V,
-      //   stronger when moving broadside into the air during inflation (1.25x -> weighty, organic fill!).
-      // - Collapsed, luffing, or blanketed cloth has NO attached circulation -> linear lifting-line damping
-      //   drops away leaving true bluff-body quadratic air drag (~0.65 ρ A |v_n| v_n), so real fabric +
-      //   sheet gravity drops a collapsed kite briskly instead of floating in slow-motion molasses!
-      const baseDampGain = this.kind === 'spinnaker' ? 1.80 : 2.15;
+      // - Attached / pressurized canopies experience real unsteady-lift damping (~ρ V A v_n) from Δα = -v_n/V.
+      // - Collapsed / thrashing nylon has NO attached circulation -> linear damping drops way down so light
+      //   0.75 oz ripstop actually whips violently and drops briskly under gravity instead of moving in molasses!
+      const baseDampGain = this.kind === 'spinnaker' ? 1.75 : 2.15;
       const totalPressurePa = q * cpPressure + internalCavPa;
       const isFillingWithWind = clothVn * totalPressurePa > 0;
       const effDampGain =
         this.kind === 'spinnaker'
           ? isFillingWithWind
             ? baseDampGain * 1.25
-            : baseDampGain * 0.72
+            : baseDampGain * 0.70
           : isFillingWithWind
             ? baseDampGain * 0.85
             : baseDampGain * 1.35;
       // Extra damping on tiny upper-head spinnaker triangles near the head shackle to prevent high-v whipping
-      const headCalm = this.kind === 'spinnaker' && vMid > 0.74 ? 1 + (vMid - 0.74) * 6.5 : 1.0;
+      const headCalm = this.kind === 'spinnaker' && vMid > 0.78 ? 1 + (vMid - 0.78) * 5.5 : 1.0;
       const dampSpd =
         this.kind === 'spinnaker'
           ? Math.max(relSpd, Math.sqrt(freeSpdSq) * clamp(triCavCp * 1.35, 0, 0.70))
           : relSpd;
       const spinAttachDamp =
         this.kind === 'spinnaker'
-          ? clamp(Math.max(smoothAttach, triCavCp * 1.65), 0.10, 1.0)
+          ? clamp(Math.max(smoothAttach, triCavCp * 1.65) * (1 - spinThrashLevel * 0.88), 0.05, 1.0)
           : 1.0;
-      // Attached/flying spinnakers get solid linear aerodynamic damping (min 1.15 -> zero bobbling!),
-      // while collapsing/deflated kites drop to 0.24 + quadratic drag so real gravity drops them briskly!
       const minLinearSpd =
         this.kind === 'spinnaker'
-          ? lerp(0.24, 1.02, spinAttachDamp)
+          ? lerp(0.12, 1.02, spinAttachDamp)
           : lerp(2.6, 0.45, luffBlend);
       const aeroDampScale =
         this.kind === 'spinnaker'
           ? spinAttachDamp
           : lerp(1.0, 0.32, luffBlend);
       const linAeroDamp = Math.max(minLinearSpd, dampSpd * effDampGain * aeroDampScale);
-      const quadBluffDamp = Math.abs(clothVn) * (this.kind === 'spinnaker' ? 0.68 : 0.85);
+      const quadBluffDamp =
+        Math.abs(clothVn) * (this.kind === 'spinnaker' ? lerp(0.68, 0.32, spinThrashLevel) : 0.85);
       const dampForce =
         -clothVn * area * AIR_DENSITY * (linAeroDamp + quadBluffDamp) * headCalm;
       // Smoothly attenuate normal aerodynamic load right across dead-centerline tack/gybe crossover (0° or 180°)
@@ -1688,7 +1810,9 @@ export class SailClothSim {
       const dirY = lny * localWeight;
       const dirZ = lnz * localWeight + sOutZ * chordWeight;
 
-      const dragTan = 0.032;
+      // Attached laminar skin friction is ~0.032; a collapsed thrashing nylon chute experiences ~8x higher
+      // turbulent streaming flag drag so the wind physically streams & whips the collapsed sail downwind!
+      const dragTan = this.kind === 'spinnaker' ? lerp(0.032, 0.26, spinThrashLevel) : 0.032;
       let fx = dirX * normalForceMag + q * area * dragTan * (rvx / relSpd);
       let fy = dirY * normalForceMag + q * area * dragTan * (rvy / relSpd);
       let fz = dirZ * normalForceMag + q * area * dragTan * (rvz / relSpd);
@@ -1698,7 +1822,7 @@ export class SailClothSim {
       if (this.kind === 'spinnaker' && normalForceMag > 0 && triCavCp > 0.08 && nonLuffAttach > 0.02) {
         const effAirSpd = Math.max(relSpd, Math.sqrt(freeSpdSq) * clamp(triCavCp * 1.9, 0, 0.95));
         const breezeLiftRamp = clamp((effAirSpd - 0.90) / 1.10, 0.16, 1.0);
-        const upLiftGain = (0.58 + 0.25 * vMid) * clamp((triCavCp - 0.08) / 0.25, 0, 1) * breezeLiftRamp * nonLuffAttach;
+        const upLiftGain = (0.80 + 0.30 * vMid) * clamp((triCavCp - 0.08) / 0.25, 0, 1) * breezeLiftRamp * nonLuffAttach;
         fy += normalForceMag * upLiftGain;
       }
 

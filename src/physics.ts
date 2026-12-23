@@ -502,10 +502,10 @@ export function computeIdealTrim(
         : 0.5;
   const spinSheet =
     foresail === 'sym'
-      ? clamp(lerp(0.86, 0.36, Math.pow(spinAwaNorm, 0.88)), 0.30, 0.88)
+      ? clamp(lerp(0.86, 0.47, Math.pow(spinAwaNorm, 0.88)), 0.43, 0.88)
       : foresail === 'asym_pole'
-        ? clamp(lerp(0.88, 0.36, Math.pow(spinAwaNorm, 0.85)), 0.30, 0.89)
-        : clamp(lerp(0.86, 0.36, Math.pow(spinAwaNorm, 0.88)), 0.30, 0.88);
+        ? clamp(lerp(0.88, 0.40, Math.pow(spinAwaNorm, 0.85)), 0.34, 0.89)
+        : clamp(lerp(0.86, 0.40, Math.pow(spinAwaNorm, 0.88)), 0.34, 0.88);
   const spinTackLine =
     foresail === 'asym'
       ? clamp(lerp(0.98, bowsprit ? 0.24 : 0.14, Math.pow(spinTwaNorm, 0.85)), 0.14, 0.98)
