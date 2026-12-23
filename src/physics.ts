@@ -485,8 +485,25 @@ export function computeIdealTrim(
   const idealJibAoa = absAwaDeg > 115 ? 60 : lerp(17, 24, clamp((absAwaDeg - 26) / 75, 0, 1));
   const estJibTwist = 12 + (0.5 - jibCar) * 16;
   const targetJibDeg = clamp(absAwaDeg - idealJibAoa - estJibTwist * 0.45, 7.5, 62);
-  const latShift = (useOuthauler ? outhauler * 11 : 0) - (useInhauler ? inhauler * 5.5 : 0);
-  const jibSheet = clamp((62 - (targetJibDeg - latShift)) / (62 - 4.5), 0.06, 0.88);
+  const estCarZ = lerp(BOAT_DIMS.jibTrackAftZ, BOAT_DIMS.jibTrackFwdZ, jibCar);
+  let estLeadX: number = BOAT_DIMS.jibTrackX;
+  let estLeadZ: number = estCarZ;
+  if (useInhauler && inhauler > 0.01) {
+    estLeadX = lerp(estLeadX, BOAT_DIMS.inhaulerX, inhauler * 0.85);
+    estLeadZ = lerp(estLeadZ, BOAT_DIMS.inhaulerZ, inhauler * 0.85 * 0.35);
+  }
+  if (useOuthauler && outhauler > 0.01) {
+    estLeadX = lerp(estLeadX, BOAT_DIMS.outhaulerX, outhauler * 0.92);
+    estLeadZ = lerp(estLeadZ, BOAT_DIMS.outhaulerZ, outhauler * 0.92 * 0.25);
+  }
+  const estMinJibDeg = clamp(
+    radToDeg(Math.atan2(Math.abs(estLeadX), Math.max(0.5, estLeadZ - BOAT_DIMS.forestayDeckZ))),
+    3.8,
+    28
+  );
+  const estMaxJibDeg = clamp(62 + (useOuthauler ? outhauler * 16 : 0), estMinJibDeg + 20, 78);
+  const rawEaseFrac = clamp((targetJibDeg - estMinJibDeg) / Math.max(10, estMaxJibDeg - estMinJibDeg), 0.04, 0.94);
+  const jibSheet = clamp(1 - Math.pow(rawEaseFrac, 1 / 1.28), 0.06, 0.94);
   const jibCunningham = clamp(windFactor * 0.52, 0.05, 0.75);
   const jibHalyard = clamp(0.76 + windFactor * 0.20, 0.74, 0.96);
 
@@ -526,7 +543,13 @@ export function computeIdealTrim(
   const idealGsAoa = lerp(16, 20, clamp((absAwaDeg - 35) / 60, 0, 1));
   const estGsTwist = 10 + (0.5 - gsLead) * 12;
   const targetGsDeg = clamp(absAwaDeg - idealGsAoa - estGsTwist * 0.45, 11, 58);
-  const gsSheet = clamp((64 - (targetGsDeg + (gsLead - 0.5) * 5)) / (64 - 6.5), 0.12, 0.86);
+  const estGsLeadZ = lerp(2.25, 0.85, gsLead);
+  const estGsMinDeg = clamp(
+    radToDeg(Math.atan2(BOAT_DIMS.jibTrackX + 0.24, Math.max(0.5, estGsLeadZ - -3.45))),
+    8,
+    28
+  );
+  const gsSheet = clamp((64 - targetGsDeg) / Math.max(10, 64 - estGsMinDeg), 0.12, 0.92);
 
   return {
     main: {
@@ -1383,7 +1406,17 @@ function solveGenoa(
     const dzTack = Math.max(0.1, clewLocal[2] - BOAT_DIMS.forestayDeckZ);
     sheetAngleDeg = radToDeg(Math.atan2(dxTack, dzTack));
   } else {
-    sheetAngleDeg = clamp(lerp(62, 4.5, g.jibSheet) + lateralShiftDeg, 2.5, 70);
+    // Real sheet-lead geometry (Law of Cosines): a winch can ONLY pull the clew straight onto the line
+    // from forestay tack through the active lead block (never inboard PAST the block, which previously caused
+    // Euclidean rope length |clew - lead| to grow LONGER from sheet=0.85->1.00 and ease the sail back out!).
+    const tackZ = BOAT_DIMS.forestayDeckZ;
+    const leadAngleDeg = radToDeg(Math.atan2(Math.abs(leadX), Math.max(0.5, leadZ - tackZ)));
+    const minSheetAngleDeg = clamp(leadAngleDeg, 3.8, 28);
+    const maxSheetAngleDeg = clamp(62 + (g.useOuthauler ? g.outhauler * 16 : 0), minSheetAngleDeg + 20, 78);
+    // Nonlinear winch curve gives fine upwind close-hauled trim resolution (0.70..1.00) while strictly
+    // bottoming out AT leadAngleDeg (never crossing inboard past the lead block!).
+    const jibEaseCurve = Math.pow(clamp(1 - g.jibSheet, 0, 1), 1.28);
+    sheetAngleDeg = lerp(minSheetAngleDeg, maxSheetAngleDeg, jibEaseCurve);
     if (absAwaDeg < 16) {
       sheetAngleDeg = lerp(sheetAngleDeg * 0.12, sheetAngleDeg, absAwaDeg / 16);
     }
@@ -1405,7 +1438,6 @@ function solveGenoa(
       3.85
     );
     const angleRad = degToRad(sheetAngleDeg);
-    const tackZ = BOAT_DIMS.forestayDeckZ;
     let clewX = sideSign * Math.sin(angleRad) * footLength;
     const effectiveFootProj = footLength * (0.94 + (1 - g.jibCar) * 0.05) * Math.cos(angleRad);
     let clewZ = tackZ + effectiveFootProj;
@@ -1419,7 +1451,7 @@ function solveGenoa(
       const uCross = smoothstep(0.28, 0.72, p);
       const sideSmooth = lerp(startSide, endSide, uCross);
       const midBell = 1 - Math.abs(sideSmooth);
-      const baseAngleRad = degToRad(clamp(lerp(62, 4.5, g.jibSheet) + lateralShiftDeg, 2.5, 70));
+      const baseAngleRad = degToRad(lerp(minSheetAngleDeg, maxSheetAngleDeg, jibEaseCurve));
       const baseClewXAbs = Math.sin(baseAngleRad) * footLength;
       const baseClewZ = tackZ + footLength * (0.94 + (1 - g.jibCar) * 0.05) * Math.cos(baseAngleRad);
       clewX = sideSmooth * baseClewXAbs;
@@ -1734,16 +1766,44 @@ function solveSpinnaker(
   );
 
   // --- REAL CLOTH-CONSTRAINED 3D CLEW POSITION ---
-  // Never stretches wider than real SF or longer than real SLE!
+  // Never stretches wider than real SF or longer than real SLE, AND never overshoots PAST
+  // sheetLeadLocal (so trimming spinSheet -> 1.0 ALWAYS pulls the clew monotonically closer to the lead block!).
   const sheetEase = 1 - sp.spinSheet;
+  const maxFootChord = sfMeters * (isSym ? 0.86 : 0.82);
+  const maxLeechChord = sleMax * 0.96;
+
+  // Helper: clamp any candidate clew strictly inside hull gunwale, foot chord sphere, and leech chord sphere
+  const clampClewToSailEnvelope = (cx: number, cy: number, cz: number): [number, number, number] => {
+    let x = cx, y = cy, z = cz;
+    if (Math.abs(x) < 1.52 && z > BOAT_DIMS.bowZ + 1.4) {
+      x = leewardSign * 1.52;
+    }
+    const dxTC = x - tackLocal[0], dyTC = y - tackLocal[1], dzTC = z - tackLocal[2];
+    const distTC = Math.hypot(dxTC, dyTC, dzTC);
+    if (distTC > maxFootChord && distTC > 1e-4) {
+      const s = maxFootChord / distTC;
+      x = tackLocal[0] + dxTC * s;
+      y = tackLocal[1] + dyTC * s;
+      z = tackLocal[2] + dzTC * s;
+    }
+    const dxHC = x - headLocal[0], dyHC = y - headLocal[1], dzHC = z - headLocal[2];
+    const distHC = Math.hypot(dxHC, dyHC, dzHC);
+    if (distHC > maxLeechChord && distHC > 1e-4) {
+      const s = maxLeechChord / distHC;
+      x = headLocal[0] + dxHC * s;
+      y = headLocal[1] + dyHC * s;
+      z = headLocal[2] + dzHC * s;
+    }
+    return [x, y, z];
+  };
+
   let rawClewX: number;
   let rawClewY: number;
   let rawClewZ: number;
 
   if (isSym) {
-    // Symmetric kite: sheet=1 straps clew deep aft & low toward the stern quarter (160° yaw, 1.45m high!),
-    // while easing pays out true rope length (clew flies forward to 14° so over-easing collapses the luff cleanly!).
-    // Sized for real ORC/IRC 1.80–1.96×J kites so a large portion remains on the non-pole side of the forestay!
+    // Symmetric kite: sweeping clew forward when eased, and at high trim pulling directly toward
+    // the active sheetLeadLocal (stern block OR midship twing!) without EVER overshooting aft/inboard past it!
     const clewYawDeg = lerp(160, 14, Math.pow(sheetEase, 0.90));
     const clewYawRad = degToRad(clewYawDeg);
     const clewHorizR = clamp(sfMeters * lerp(0.57, 0.51, sheetEase) * (1 - sp.spinTwingSheet * 0.08), 3.0, 5.55);
@@ -1769,37 +1829,25 @@ function solveSpinnaker(
     );
   }
 
-  // Keep clew cleanly outside hull gunwale on leeward side (allows strapping right down to the rail!)
-  if (Math.abs(rawClewX) < 1.52 && rawClewZ > BOAT_DIMS.bowZ + 1.4) {
-    rawClewX = leewardSign * 1.52;
+  // Never allow the kinematic clew target to overshoot AFT past the active lead block (e.g. midship twing!),
+  // and pull smoothly onto the exact active lead block at high trim (spinSheet > 0.68) so strapping the sheet
+  // to 100% ALWAYS shortens the sheet monotonically without altering normal flying trim (0.0..0.68)!
+  if (rawClewZ > sheetLeadLocal[2]) {
+    rawClewZ = sheetLeadLocal[2];
+  }
+  const leadHomeBlend = smoothstep(0.68, 1.0, sp.spinSheet);
+  if (leadHomeBlend > 0.001) {
+    const [leadTightX, leadTightY, leadTightZ] = clampClewToSailEnvelope(
+      sheetLeadLocal[0],
+      Math.max(1.30, sheetLeadLocal[1] + 0.32),
+      sheetLeadLocal[2]
+    );
+    rawClewX = lerp(rawClewX, leadTightX, leadHomeBlend);
+    rawClewY = lerp(rawClewY, leadTightY, leadHomeBlend);
+    rawClewZ = lerp(rawClewZ, leadTightZ, leadHomeBlend);
   }
 
-  // Enforce physical cloth chord constraint: full-width ORC symmetric kites project generously
-  // across BOTH sides of the forestay even when the pole is squared far aft!
-  const maxFootChord = sfMeters * (isSym ? 0.86 : 0.82);
-  let dxTC = rawClewX - tackLocal[0];
-  let dyTC = rawClewY - tackLocal[1];
-  let dzTC = rawClewZ - tackLocal[2];
-  const distTC = Math.hypot(dxTC, dyTC, dzTC);
-  if (distTC > maxFootChord && distTC > 1e-4) {
-    const scale = maxFootChord / distTC;
-    rawClewX = tackLocal[0] + dxTC * scale;
-    rawClewY = tackLocal[1] + dyTC * scale;
-    rawClewZ = tackLocal[2] + dzTC * scale;
-  }
-
-  // Enforce physical leech cloth constraint: |clew - head| <= 0.96 * SLE
-  const dxHC = rawClewX - headLocal[0];
-  const dyHC = rawClewY - headLocal[1];
-  const dzHC = rawClewZ - headLocal[2];
-  const distHC = Math.hypot(dxHC, dyHC, dzHC);
-  const maxLeechChord = sleMax * 0.96;
-  if (distHC > maxLeechChord && distHC > 1e-4) {
-    const scale = maxLeechChord / distHC;
-    rawClewX = headLocal[0] + dxHC * scale;
-    rawClewY = headLocal[1] + dyHC * scale;
-    rawClewZ = headLocal[2] + dzHC * scale;
-  }
+  [rawClewX, rawClewY, rawClewZ] = clampClewToSailEnvelope(rawClewX, rawClewY, rawClewZ);
 
   // Apply gybe sweep and Snuffer Sock collapse to clew
   const snufferCollapse = Math.pow(clamp((snufferSock - 0.35) / 0.65, 0, 1), 1.35);
@@ -1969,8 +2017,18 @@ function solveStaysail(
   const headLocal = getStaysailStayPoint(rig, 0.985, leewardSign);
 
   const footLength = 3.25;
-  // GS sheets between tight reaching (~6.5°) and broad reaching (~64°) for full trim & over-trim authority
-  const sheetAngleDeg = clamp(lerp(64, 6.5, gs.gsSheet) - (gs.gsLead - 0.5) * 5, 5.5, 68);
+  const leadZ = lerp(2.25, 0.85, gs.gsLead);
+  const leadPointLocal: [number, number, number] = [
+    sideSign * (BOAT_DIMS.jibTrackX + 0.24),
+    BOAT_DIMS.jibTrackY + 0.08,
+    leadZ,
+  ];
+  // Real sheet-lead geometry: GS sheet pulls clew monotonically onto the line to its active lead block
+  // (never inboard past leadPointLocal.x, so trimming gsSheet -> 1.0 NEVER lengthens the rope!).
+  const gsLeadAngleDeg = radToDeg(
+    Math.atan2(Math.abs(leadPointLocal[0]), Math.max(0.5, leadPointLocal[2] - tackLocal[2]))
+  );
+  const sheetAngleDeg = lerp(64, clamp(gsLeadAngleDeg, 8, 28), gs.gsSheet);
   const sheetAngleRad = degToRad(sheetAngleDeg);
   // High-cut reaching clew sits cleanly above deck/rail (~2.0..2.7m)
   const clewY = lerp(2.65, 2.05, gs.gsSheet) - (gs.gsLead - 0.5) * 0.25;
@@ -1987,12 +2045,6 @@ function solveStaysail(
     gsClewZ = lerp(gsClewZ, Math.min(gsClewZ, BOAT_DIMS.mastBaseZ - 0.48), Math.pow(midBell, 0.7));
   }
   const clewLocal: [number, number, number] = [gsClewX, clewY, gsClewZ];
-  const leadZ = lerp(2.25, 0.85, gs.gsLead);
-  const leadPointLocal: [number, number, number] = [
-    sideSign * (BOAT_DIMS.jibTrackX + 0.24),
-    BOAT_DIMS.jibTrackY + 0.08,
-    leadZ,
-  ];
 
   const windFactor = clamp((aws - 6) / 22, 0, 1);
   const camberDepth = clamp(0.115 - gs.gsHalyard * 0.025 + (1 - gs.gsLead) * 0.015, 0.075, 0.165);
