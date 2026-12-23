@@ -376,14 +376,19 @@ export class SailClothSim {
           const isFoot = iv === 0;
           const battenStart = battenRowSet.get(iv);
           const isBatten = battenStart !== undefined && iu / this.segU >= battenStart;
+          const isHeadRing = this.kind === 'spinnaker' && iv === this.segV;
           list.push({
             i,
             j,
             rest: r,
             baseRest: r,
-            compliance: isBatten ? (cfg.battenCompliance ?? 0.00015) : cfg.weftCompliance,
-            // Battens resist compression too; cloth weft is tension-only (buckles under compression!)
-            tensionOnly: !isBatten,
+            compliance: isHeadRing
+              ? 0.00001
+              : isBatten
+                ? (cfg.battenCompliance ?? 0.00015)
+                : cfg.weftCompliance,
+            // Battens & spinnaker head ring resist compression too; cloth weft is tension-only!
+            tensionOnly: !isBatten && !isHeadRing,
             tag: isBatten ? 4 : isFoot ? 3 : 5,
           });
         }
@@ -620,12 +625,14 @@ export class SailClothSim {
         for (let k = 0; k < 3; k++) {
           let tmp = this.pos[a3 + k]; this.pos[a3 + k] = this.pos[b3 + k]; this.pos[b3 + k] = tmp;
           tmp = this.prevPos[a3 + k]; this.prevPos[a3 + k] = this.prevPos[b3 + k]; this.prevPos[b3 + k] = tmp;
+          tmp = this.renderPos[a3 + k]; this.renderPos[a3 + k] = this.renderPos[b3 + k]; this.renderPos[b3 + k] = tmp;
           tmp = this.vel[a3 + k]; this.vel[a3 + k] = this.vel[b3 + k]; this.vel[b3 + k] = tmp;
           tmp = this.prevFrameVel[a3 + k]; this.prevFrameVel[a3 + k] = this.prevFrameVel[b3 + k]; this.prevFrameVel[b3 + k] = tmp;
         }
-        const tmpO = this.oscEnergy[iA];
-        this.oscEnergy[iA] = this.oscEnergy[iB];
-        this.oscEnergy[iB] = tmpO;
+        let tmpS = this.oscEnergy[iA]; this.oscEnergy[iA] = this.oscEnergy[iB]; this.oscEnergy[iB] = tmpS;
+        tmpS = this.cavityCpField[iA]; this.cavityCpField[iA] = this.cavityCpField[iB]; this.cavityCpField[iB] = tmpS;
+        tmpS = this.cavityFlowU[iA]; this.cavityFlowU[iA] = -this.cavityFlowU[iB]; this.cavityFlowU[iB] = -tmpS;
+        tmpS = this.cavityFlowV[iA]; this.cavityFlowV[iA] = this.cavityFlowV[iB]; this.cavityFlowV[iB] = tmpS;
       }
     }
   }
@@ -1664,7 +1671,13 @@ export class SailClothSim {
       const quadBluffDamp = Math.abs(clothVn) * (this.kind === 'spinnaker' ? 0.68 : 0.85);
       const dampForce =
         -clothVn * area * AIR_DENSITY * (linAeroDamp + quadBluffDamp) * headCalm;
-      const normalForceMag = totalPressurePa * area * this.config.aeroLoadScale + dampForce;
+      // Smoothly attenuate normal aerodynamic load right across dead-centerline tack/gybe crossover (0° or 180°)
+      // so flipping activeSide never slams an instantaneous 1-frame reverse-camber shock across the whole sail!
+      const crossNeutralFade =
+        this.kind === 'spinnaker'
+          ? 1.0
+          : clamp(Math.min(windCtx.absTwaDeg, 180 - windCtx.absTwaDeg) / 7.5, 0.12, 1.0);
+      const normalForceMag = totalPressurePa * area * this.config.aeroLoadScale * crossNeutralFade + dampForce;
 
       // Apply internal inflation pressure strictly along the TRUE outward normal on spinnakers
       // (so curved shoulders & upper dome inflate cleanly outward like a real pressurized canopy!),

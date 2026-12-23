@@ -331,7 +331,8 @@ function animate() {
   let phys = solvePhysics(state, elapsed);
 
   // 2b. Continuous Auto-Trim: smoothly trims active sails to the boat's current course & localized wind!
-  if (state.autoTrim) {
+  // Pause during automated Tack/Gybe so sliders don't thrash to 0°/180° mid-turn.
+  if (state.autoTrim && !state.maneuver.active) {
     stepAutoTrim(state, phys.absTwaDeg, phys.effectiveTwsKnots, dt);
     phys = solvePhysics(state, elapsed);
   }

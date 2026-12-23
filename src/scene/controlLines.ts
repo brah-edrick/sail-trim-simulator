@@ -68,7 +68,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
   registerLine('outhauler', 3, 0.017);
 
   // Spinnaker lines
-  registerLine('spinSheet', 4, 0.020);
+  registerLine('spinSheet', 5, 0.020);
   registerLine('spinGuy', 4, 0.020);
   registerLine('spinTackLine', 3, 0.019);
   registerLine('spinHalyard', 4, 0.017);
@@ -438,9 +438,16 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     ]);
 
     // On Asym-on-Pole, Tack Line runs from the bow/foredeck block -> THROUGH the pole tip jaws (meeting the guy!) -> short gap to tack!
+    // When the pole is detached during a dip-pole gybe, route directly through the bowsprit/bow tack point instead of dragging down with the bare pole!
+    const tackLineMid =
+      phys.spinnaker.type === 'asym_pole'
+        ? rig.poleDetached
+          ? rig.bowspritTipLocal
+          : rig.poleTipLocal
+        : phys.spinnaker.tackAnchorLocal;
     emit('spinTackLine', spinOn && hasTackLine, [
       [0, BOAT_DIMS.forestayDeckY + 0.05, BOAT_DIMS.forestayDeckZ + 0.65],
-      phys.spinnaker.type === 'asym_pole' ? rig.poleTipLocal : phys.spinnaker.tackAnchorLocal,
+      tackLineMid,
       liveSpinTack,
     ]);
 

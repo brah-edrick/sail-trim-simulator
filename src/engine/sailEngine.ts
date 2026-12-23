@@ -479,12 +479,16 @@ export class SailPhysicsEngine {
     });
 
     // Loose-footed shelf vertical support along boom (prevents loose foot from bouncing against boom collision!)
+    // Smoothly flatten & fade the foot camber shelf through maneuver crossover so foot vertices never snap across boom!
+    const mainManeuverFade = state.maneuver.active
+      ? clamp(Math.abs(state.maneuver.progress - 0.5) / 0.16, 0, 1)
+      : 1.0;
     const footDx = clewPos.x - gooseneck.x;
     const footDz = clewPos.z - gooseneck.z;
     const footLenSafe = Math.max(0.2, Math.hypot(footDx, footDz));
     const footNx = (lee * footDz) / footLenSafe;
     const footNz = (-lee * footDx) / footLenSafe;
-    const footCamberMeters = m.footCamber * baseFootHoriz;
+    const footCamberMeters = m.footCamber * baseFootHoriz * mainManeuverFade;
     for (let iu = 1; iu < MAIN_SIM_U; iu++) {
       const u = iu / MAIN_SIM_U;
       const shelfArch = evalAirfoil(u, 0.42) * footCamberMeters;
@@ -493,7 +497,7 @@ export class SailPhysicsEngine {
         x: lerp(gooseneck.x, clewPos.x, u) + footNx * shelfArch,
         y: gooseneck.y + boomTopOffset + boomRise * u + Math.sin(Math.PI * u) * 0.05 * (1 - state.main.outhaul),
         z: lerp(gooseneck.z, clewPos.z, u) + footNz * shelfArch,
-        weight: 0.22,
+        weight: lerp(0.08, 0.22, mainManeuverFade),
       });
     }
 
@@ -503,7 +507,7 @@ export class SailPhysicsEngine {
     const tethers: RopeTether[] = [];
     const maxLeechSpan = Math.hypot(clewPos.x - headPt[0], clewPos.y - headPt[1], clewPos.z - headPt[2]);
     const mainLuffFade = clamp(1 - m.luffingAmount * 0.85, 0.08, 1);
-    const baseLeechWeight = lerp(0.08, 0.28, clamp(leechDownStrength, 0, 1)) * mainLuffFade;
+    const baseLeechWeight = lerp(0.08, 0.28, clamp(leechDownStrength, 0, 1)) * mainLuffFade * mainManeuverFade;
     for (let iv = 1; iv < MAIN_SIM_V; iv++) {
       const vFrac = iv / MAIN_SIM_V;
       const vFull = lerp(reefCutV, 1.0, vFrac);
@@ -685,7 +689,11 @@ export class SailPhysicsEngine {
         g.clewLocal[1] - lead[1],
         g.clewLocal[2] - lead[2]
       );
-      const sheetLen = Math.max(0.45, nominalDist * 1.0);
+      // Add smooth sheet-ease slack during tack/gybe crossover so the lead flip never jerks the clew
+      const genoaManeuverSlack = state.maneuver.active
+        ? Math.sin(Math.PI * state.maneuver.progress) * 3.0
+        : 0;
+      const sheetLen = Math.max(0.45, nominalDist * 1.0 + genoaManeuverSlack);
 
       tethers.push({
         nodeIndex: clewIdx,
@@ -698,8 +706,14 @@ export class SailPhysicsEngine {
 
       // Smooth continuous laminate leech stability guide across all rows (no discrete tent-peg kinks!)
       const gHead = getForestayPoint(rig, maxStayT, phys.leewardSign);
+      // During a tack/gybe crossover, fade the leech guide smoothly & guide the clew cleanly around the front of the mast!
+      const genoaManeuverFade = state.maneuver.active
+        ? clamp(Math.abs(state.maneuver.progress - 0.5) / 0.16, 0, 1)
+        : 1.0;
       const baseGenoaWeight =
-        lerp(0.05, 0.16, state.genoa.jibSheet) * clamp(1 - g.luffingAmount * 0.88, 0.05, 1);
+        lerp(0.05, 0.16, state.genoa.jibSheet) *
+        clamp(1 - g.luffingAmount * 0.88, 0.05, 1) *
+        genoaManeuverFade;
       for (let iv = 1; iv < GENOA_SIM_V; iv++) {
         const vFrac = iv / GENOA_SIM_V;
         const luffPt = getForestayPoint(rig, vFrac * maxStayT, phys.leewardSign);
@@ -720,14 +734,14 @@ export class SailPhysicsEngine {
         });
       }
 
-      // Gentle lazy-sheet / car-angle directional assist only during tack/gybe crossover
+      // Smooth lazy-sheet clew haul during tack/gybe crossover (pulls clew cleanly forward around mast!)
       if (state.maneuver.active) {
         pins.push({
           nodeIndex: clewIdx,
           x: g.clewLocal[0],
           y: g.clewLocal[1],
           z: g.clewLocal[2],
-          weight: 0.25,
+          weight: 0.34,
         });
       }
     }
@@ -738,14 +752,18 @@ export class SailPhysicsEngine {
       if (pos[i3 + 1] < BOAT_DIMS.deckY + 0.28) {
         pos[i3 + 1] = BOAT_DIMS.deckY + 0.28;
       }
-      // Keep overlapping genoa outside mast tube (smoothly tapered near forestay hounds so upper leech never buzzes!)
+      // Keep overlapping genoa outside mast tube (push forward in front of mast during crossover!)
       const mastPt = getMastPoint(rig, clamp((pos[i3 + 1] - rig.mastBaseY) / rig.mastHeight, 0, 1));
       const dxM = pos[i3] - mastPt[0];
       const dzM = pos[i3 + 2] - mastPt[2];
       const rM = Math.hypot(dxM, dzM);
-      const mastClearR = lerp(0.22, 0.07, clamp((v - 0.75) / 0.22, 0, 1));
+      const mastClearR = lerp(0.24, 0.08, clamp((v - 0.75) / 0.22, 0, 1));
       if (rM < mastClearR && v < 0.95) {
-        pos[i3] = mastPt[0] + side * mastClearR;
+        if (state.maneuver.active) {
+          pos[i3 + 2] = Math.min(pos[i3 + 2], mastPt[2] - mastClearR);
+        } else {
+          pos[i3] = mastPt[0] + side * mastClearR;
+        }
       }
     };
 
@@ -941,6 +959,7 @@ export class SailPhysicsEngine {
     // 2. Tack corner (iu = 0, iv = 0):
     const tackIdx = this.spinSim.nodeIndex(0, 0);
     const isSymDipGybe = isSym && state.maneuver.active && state.maneuver.type === 'gybe';
+    const isAsymGybe = !isSym && state.maneuver.active && state.maneuver.type === 'gybe';
     if (isSym) {
       if (rig.poleDetached) {
         // REAL DIP-POLE GYBE: Pole is OFF! Tack floats freely ahead of the forestay on the windward guy!
@@ -951,7 +970,7 @@ export class SailPhysicsEngine {
             sp.tackLocal[0] - guyLead[0],
             sp.tackLocal[1] - guyLead[1],
             sp.tackLocal[2] - guyLead[2]
-          )
+          ) + Math.sin(Math.PI * state.maneuver.progress) * 2.4
         );
         tethers.push({
           nodeIndex: tackIdx,
@@ -961,9 +980,22 @@ export class SailPhysicsEngine {
           maxLength: floatGuyLen,
           compliance: 0.0003,
         });
-      } else if (isSymDipGybe && state.maneuver.progress >= 0.78 && state.maneuver.progress < 0.90) {
-        // Smooth pole-jaw re-capture right after the pole rises on the new windward side!
-        const capW = lerp(0.28, 1.0, (state.maneuver.progress - 0.78) / 0.12);
+        // Symmetric gentle height restraint on BOTH floating corners (guy + sheet) during dip-pole gybe
+        // so both clews float level at ~3.6m and swapping roles at p=0.500 has ZERO height jump!
+        pins.push({
+          nodeIndex: tackIdx,
+          x: 0,
+          y: sp.clewLocal[1] + 0.85,
+          z: 0,
+          weight: 0.09,
+          yOnly: true,
+        });
+      } else if (isSymDipGybe && state.maneuver.progress >= 0.78 && state.maneuver.progress < 0.96) {
+        // Gentle, smooth pole-jaw re-capture right after the pole rises on the new windward side!
+        // Start with ultra-soft weight (0.015) so 7 XPBD sub-iterations glide the tack smoothly into the jaws!
+        const tCap = clamp((state.maneuver.progress - 0.78) / 0.18, 0, 1);
+        const sCap = tCap * tCap * (3 - 2 * tCap);
+        const capW = lerp(0.015, 1.0, sCap * sCap);
         pins.push({
           nodeIndex: tackIdx,
           x: rig.poleTipLocal[0],
@@ -982,27 +1014,63 @@ export class SailPhysicsEngine {
         });
       }
     } else if (sp.type === 'asym_pole') {
-      // Asym-on-Pole: all the way in (>= 0.94) -> tack sits directly ON the pole tip jaws!
-      // Easing lets out a short controlled gap line (up to ~26cm).
-      const anchor = rig.poleTipLocal;
-      if (state.spinnaker.spinTackLine >= 0.94) {
-        pins.push({
-          nodeIndex: tackIdx,
-          x: anchor[0],
-          y: anchor[1] + 0.03,
-          z: anchor[2],
-          weight: 1.0,
-        });
-      } else {
-        const gapRopeLen = 0.03 + (0.94 - state.spinnaker.spinTackLine) * 0.28;
+      if (rig.poleDetached) {
+        // During an Asym-on-Pole dip-pole gybe, pole detaches at p=0.18 to dip under forestay.
+        // Smoothly glide tack along sp.tackLocal (which already interpolates poleTip -> bow over p=0.18..0.46)
+        // so tack NEVER teleports at p=0.18!
+        const bowAnchor = rig.bowspritTipLocal;
+        const pDet = clamp((state.maneuver.progress - 0.18) / 0.28, 0, 1);
+        const sDet = pDet * pDet * (3 - 2 * pDet);
+        const smoothBowLen = lerp(4.6, 0.72, sDet);
         tethers.push({
           nodeIndex: tackIdx,
-          ax: anchor[0],
-          ay: anchor[1],
-          az: anchor[2],
-          maxLength: gapRopeLen,
-          compliance: 0.00002,
+          ax: bowAnchor[0],
+          ay: bowAnchor[1] + 0.25,
+          az: bowAnchor[2],
+          maxLength: smoothBowLen,
+          compliance: 0.00028,
         });
+        pins.push({
+          nodeIndex: tackIdx,
+          x: sp.tackLocal[0],
+          y: sp.tackLocal[1],
+          z: sp.tackLocal[2],
+          weight: lerp(0.55, 0.24, sDet),
+        });
+      } else if (isAsymGybe && state.maneuver.progress >= 0.78 && state.maneuver.progress < 0.96) {
+        // Smoothly glide tack along sp.tackLocal (bow -> new poleTip over p=0.78..0.96) with zero 1-frame snap!
+        const tCap = clamp((state.maneuver.progress - 0.78) / 0.18, 0, 1);
+        const sCap = tCap * tCap * (3 - 2 * tCap);
+        pins.push({
+          nodeIndex: tackIdx,
+          x: sp.tackLocal[0],
+          y: sp.tackLocal[1],
+          z: sp.tackLocal[2],
+          weight: lerp(0.24, 1.0, sCap),
+        });
+      } else {
+        // Asym-on-Pole: all the way in (>= 0.94) -> tack sits directly ON the pole tip jaws!
+        // Easing lets out a short controlled gap line (up to ~26cm).
+        const anchor = rig.poleTipLocal;
+        if (state.spinnaker.spinTackLine >= 0.94) {
+          pins.push({
+            nodeIndex: tackIdx,
+            x: anchor[0],
+            y: anchor[1] + 0.03,
+            z: anchor[2],
+            weight: 1.0,
+          });
+        } else {
+          const gapRopeLen = 0.03 + (0.94 - state.spinnaker.spinTackLine) * 0.28;
+          tethers.push({
+            nodeIndex: tackIdx,
+            ax: anchor[0],
+            ay: anchor[1],
+            az: anchor[2],
+            maxLength: gapRopeLen,
+            compliance: 0.00002,
+          });
+        }
       }
     } else {
       // Asym on Bowsprit or Stemhead: all the way in (>= 0.94) -> tack sits directly ON the bowsprit/bow!
@@ -1032,9 +1100,6 @@ export class SailPhysicsEngine {
     // 3. Clew corner (iu = SPIN_SIM_U, iv = 0): REAL SPINNAKER SHEET ROPE TETHER to Sheet Lead / Twing Block!
     const clewIdx = this.spinSim.nodeIndex(SPIN_SIM_U, 0);
     const sheetLead = sp.sheetLeadLocal;
-    // Calibrate rope length directly from sheetLead to the physical cloth-constrained clew target:
-    // Tightening sheet toward 1.0 pulls the rope bar-taut & straps the clew down/aft toward the rail;
-    // easing pays out generous slack so the filled kite lifts the clew & sheets skyward!
     const rawSheetDist = Math.hypot(
       sp.clewLocal[0] - sheetLead[0],
       sp.clewLocal[1] - sheetLead[1],
@@ -1042,7 +1107,12 @@ export class SailPhysicsEngine {
     );
     const extraEaseSlack = clamp((0.28 - state.spinnaker.spinSheet) / 0.28, 0, 1) * 0.28;
     const tightStrapScale = 1.0 + extraEaseSlack - clamp((state.spinnaker.spinSheet - 0.55) / 0.45, 0, 1) * 0.16;
-    const activeSheetLen = Math.max(0.85, rawSheetDist * tightStrapScale);
+    const gybeSlackBonus = isAsymGybe
+      ? Math.sin(Math.PI * state.maneuver.progress) * 5.2
+      : isSymDipGybe
+        ? Math.sin(Math.PI * state.maneuver.progress) * 2.4
+        : 0;
+    const activeSheetLen = Math.max(0.85, rawSheetDist * tightStrapScale + gybeSlackBonus);
 
     tethers.push({
       nodeIndex: clewIdx,
@@ -1053,32 +1123,78 @@ export class SailPhysicsEngine {
       compliance: 0.00022,
     });
 
-    // When sheet or twing is pulled hard on a reach/run, direct downward sheet-lead vector pulls clew cleanly down
-    // toward the rail/twing height (matching real block lead geometry without pinching eased floating kites!)
-    // When sheet is trimmed hard (>0.68), direct sheet-lead vector straps clew down & aft toward the rail;
-    // when sheet is eased, keep X/Z completely free so the kite floats forward & curls naturally,
-    // while Sheet Twing applies a pure vertical (-Y) downward pull when engaged!
-    const sheetStrap = clamp((state.spinnaker.spinSheet - 0.68) * 2.4, 0, 0.85);
-    if (sheetStrap > 0.04 && !rig.poleDetached) {
-      pins.push({
-        nodeIndex: clewIdx,
-        x: sp.clewLocal[0],
-        y: sp.clewLocal[1],
-        z: sp.clewLocal[2],
-        weight: sheetStrap * 0.72,
-      });
-    } else if (state.spinnaker.spinTwingSheet > 0.04 && !rig.poleDetached) {
-      // Continuous unilateral Y-only twing downhaul: pulls rising clew down toward sp.clewLocal[1]
-      // without ever toggling discontinuously or restricting free X/Z forward float!
-      const twStrength = clamp((state.spinnaker.spinTwingSheet - 0.04) / 0.96, 0, 1);
+    // Smooth re-engagement ramp after dip-pole reattaches at p=0.78 so sheet strap / twing never yanks clew in 1 frame!
+    const dipReattachRamp =
+      (isSymDipGybe || isAsymGybe) && state.maneuver.progress >= 0.78
+        ? (() => {
+            const tr = clamp((state.maneuver.progress - 0.78) / 0.18, 0, 1);
+            return tr * tr * (3 - 2 * tr);
+          })()
+        : 1.0;
+
+    if (isAsymGybe) {
+      // Crew hauls the lazy sheet smoothly around the FRONT of the forestay/bowsprit onto the new leeward side!
+      // Smooth sin^2(PI*p) ramp has zero derivative at p=0 and p=1, blending seamlessly from/to post-gybe sheetStrap!
+      const pGybe = state.maneuver.progress;
+      const sinP = Math.sin(Math.PI * pGybe);
+      const gybeHaulW = 0.34 * sinP * sinP;
+      const postStrap = clamp((state.spinnaker.spinSheet - 0.68) * 2.4, 0, 0.85) * 0.72;
+      const startFade = pGybe < 0.16 ? (() => { const e = clamp(pGybe / 0.16, 0, 1); return 1 - e * e * (3 - 2 * e); })() : 0;
+      const endBlend = pGybe > 0.78 ? (() => { const e = clamp((pGybe - 0.78) / 0.22, 0, 1); return e * e * (3 - 2 * e); })() : 0;
+      const blendedW = Math.max(gybeHaulW, postStrap * Math.max(startFade, endBlend));
+      if (blendedW > 0.002) {
+        pins.push({
+          nodeIndex: clewIdx,
+          x: sp.clewLocal[0],
+          y: sp.clewLocal[1],
+          z: sp.clewLocal[2],
+          weight: blendedW,
+        });
+      }
+      const twBlend = Math.max(startFade, endBlend);
+      if (blendedW <= 0.02 && twBlend > 0.01 && state.spinnaker.spinTwingSheet > 0.04) {
+        const twStrength = clamp((state.spinnaker.spinTwingSheet - 0.04) / 0.96, 0, 1) * twBlend;
+        pins.push({
+          nodeIndex: clewIdx,
+          x: 0,
+          y: sp.clewLocal[1],
+          z: 0,
+          weight: twStrength * 0.24,
+          yOnly: true,
+        });
+      }
+    } else if (rig.poleDetached) {
+      // While Sym pole is detached & dipping below, crew keeps gentle symmetric height tension on sheet & guy
+      // so both floating corners stay level (~3.6m) with ZERO vertical jump when roles swap at p=0.50!
       pins.push({
         nodeIndex: clewIdx,
         x: 0,
-        y: sp.clewLocal[1],
+        y: sp.clewLocal[1] + 0.85,
         z: 0,
-        weight: twStrength * 0.24,
+        weight: 0.09,
         yOnly: true,
       });
+    } else {
+      const sheetStrap = clamp((state.spinnaker.spinSheet - 0.68) * 2.4, 0, 0.85) * dipReattachRamp;
+      if (sheetStrap > 0.04) {
+        pins.push({
+          nodeIndex: clewIdx,
+          x: sp.clewLocal[0],
+          y: sp.clewLocal[1],
+          z: sp.clewLocal[2],
+          weight: sheetStrap * 0.72,
+        });
+      } else if (state.spinnaker.spinTwingSheet > 0.04) {
+        const twStrength = clamp((state.spinnaker.spinTwingSheet - 0.04) / 0.96, 0, 1) * dipReattachRamp;
+        pins.push({
+          nodeIndex: clewIdx,
+          x: 0,
+          y: sp.clewLocal[1],
+          z: 0,
+          weight: twStrength * 0.24,
+          yOnly: true,
+        });
+      }
     }
 
     // Snuffer Sock axis for radial compression above sockBottomV
@@ -1091,6 +1207,15 @@ export class SailPhysicsEngine {
     // Collision: Foretriangle keep-out + Foredeck clearance + Snuffer Sock compression!
     // During a Sym dip-pole gybe, keep the entire floating kite strictly AHEAD of the forestay so
     // the sail NEVER passes through the foretriangle while the bare pole dips cleanly behind/underneath!
+    const symWallFade =
+      isSymDipGybe
+        ? state.maneuver.progress < 0.76
+          ? 1.0
+          : (() => {
+              const e = clamp((state.maneuver.progress - 0.76) / 0.20, 0, 1);
+              return 1 - e * e * (3 - 2 * e);
+            })()
+        : 0;
     this.spinSim.resolveCollision = (pos, i3, _iu, _iv, u, v) => {
       const [cx, cy, cz] = clampSpinVertexOutOfForetriangle(
         rig,
@@ -1104,12 +1229,16 @@ export class SailPhysicsEngine {
       pos[i3 + 1] = Math.max(BOAT_DIMS.deckY + 0.35, cy);
       pos[i3 + 2] = cz;
 
-      if (isSymDipGybe && v < 0.90) {
+      if (symWallFade > 0.01 && v < 0.90) {
         const forestayTop = getMastPoint(rig, rig.forestayMastT);
         if (pos[i3 + 1] <= forestayTop[1]) {
           const stayT = clamp((pos[i3 + 1] - BOAT_DIMS.forestayDeckY) / Math.max(0.1, forestayTop[1] - BOAT_DIMS.forestayDeckY), 0, 1);
           const stayPt = getForestayPoint(rig, stayT, lee);
-          const gybeMaxZ = stayPt[2] - 0.55 * (1 - Math.pow(v, 2.5)) + 0.25 * pos[i3] * pos[i3];
+          // Keep centerline (|x| <= 0.95m) strictly ahead of the forestay throughout the entire dip-pole gybe,
+          // while relaxing the outboard wing (|x| > 0.95m) smoothly over p=0.76..0.96 so clew sheets aft cleanly!
+          const outboardRelax = Math.max(0, Math.abs(pos[i3]) - 0.95) * (1 - symWallFade) * 2.2;
+          const gybeMaxZ =
+            stayPt[2] - 0.55 * (1 - Math.pow(v, 2.5)) + 0.25 * pos[i3] * pos[i3] + outboardRelax;
           if (pos[i3 + 2] > gybeMaxZ) {
             pos[i3 + 2] = gybeMaxZ;
           }
@@ -1226,9 +1355,13 @@ export class SailPhysicsEngine {
     const tethers: RopeTether[] = [];
     const clewIdx = this.staysailSim.nodeIndex(STAYSAIL_SIM_U, 0);
     const lead = gs.leadPointLocal;
+    const gsManeuverSlack = state.maneuver.active
+      ? Math.sin(Math.PI * state.maneuver.progress) * 3.0
+      : 0;
     const sheetLen = Math.max(
       0.5,
-      Math.hypot(gs.clewLocal[0] - lead[0], gs.clewLocal[1] - lead[1], gs.clewLocal[2] - lead[2])
+      Math.hypot(gs.clewLocal[0] - lead[0], gs.clewLocal[1] - lead[1], gs.clewLocal[2] - lead[2]) +
+        gsManeuverSlack
     );
     tethers.push({
       nodeIndex: clewIdx,
@@ -1239,7 +1372,10 @@ export class SailPhysicsEngine {
       compliance: 0.00014,
     });
 
-    const baseGsWeight = lerp(0.06, 0.18, state.staysail.gsSheet);
+    const gsManeuverFade = state.maneuver.active
+      ? clamp(Math.abs(state.maneuver.progress - 0.5) / 0.16, 0, 1)
+      : 1.0;
+    const baseGsWeight = lerp(0.06, 0.18, state.staysail.gsSheet) * gsManeuverFade;
     for (let iv = 1; iv < STAYSAIL_SIM_V; iv++) {
       const vFrac = iv / STAYSAIL_SIM_V;
       const luffPt = getStaysailStayPoint(rig, vFrac * 0.985, phys.leewardSign);
@@ -1259,13 +1395,29 @@ export class SailPhysicsEngine {
         weight: baseGsWeight * env,
       });
     }
+    if (state.maneuver.active) {
+      pins.push({
+        nodeIndex: clewIdx,
+        x: gs.clewLocal[0],
+        y: gs.clewLocal[1],
+        z: gs.clewLocal[2],
+        weight: 0.34,
+      });
+    }
 
     this.staysailSim.resolveCollision = (pos, i3, iu, _iv, _u, v) => {
       if (iu === 0) return;
       if (pos[i3 + 1] < BOAT_DIMS.deckY + 0.34) pos[i3 + 1] = BOAT_DIMS.deckY + 0.34;
       const mastPt = getMastPoint(rig, clamp((pos[i3 + 1] - rig.mastBaseY) / rig.mastHeight, 0, 1));
       const rM = Math.hypot(pos[i3] - mastPt[0], pos[i3 + 2] - mastPt[2]);
-      if (rM < 0.22 && v < 0.94) pos[i3] = mastPt[0] + side * 0.22;
+      const mastClearR = lerp(0.22, 0.08, clamp((v - 0.75) / 0.22, 0, 1));
+      if (rM < mastClearR && v < 0.94) {
+        if (state.maneuver.active) {
+          pos[i3 + 2] = Math.min(pos[i3 + 2], mastPt[2] - mastClearR);
+        } else {
+          pos[i3] = mastPt[0] + side * mastClearR;
+        }
+      }
     };
 
     if (needWarmup) {

@@ -237,15 +237,16 @@ export function clampMainVertexToRig(
     }
   }
 
-  // 2. Backstay Clearance (keeps upper roach & leech clear in front of backstay when near centerline)
+  // 2. Backstay Clearance (smooth C∞ curve keeps upper roach & leech clear of backstay wire with zero crossover snap!)
   const mastHead = getMastPoint(rig, 1.0);
   const splitY = 2.35;
   const splitZ = BOAT_DIMS.sternZ - 0.12;
   if (y > splitY && y < mastHead[1]) {
     const f = clamp((y - splitY) / Math.max(0.1, mastHead[1] - splitY), 0, 1);
     const backstayZ = lerp(splitZ, mastHead[2] + 0.06, f);
-    if (outZ > backstayZ - 0.10 && Math.abs(outX) < 0.16) {
-      outZ = backstayZ - 0.10;
+    const maxZ = backstayZ - 0.08 + 5.2 * outX * outX;
+    if (outZ > maxZ) {
+      outZ = maxZ;
     }
   }
 
@@ -691,11 +692,17 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   const windLoad = clamp(Math.pow(awPrelim.aws / 16, 1.4), 0.15, 2.2);
   const backstaySagReduction = isFractional ? 0.25 : 0.31;
   const baseSag = isFractional ? 0.32 : 0.36;
+  // During a tack or gybe crossover (p ~ 0.5), lateral wind load on the forestay passes cleanly through zero
+  // so forestay sag straightens smoothly before sagging to the new leeward side (eliminates 40cm 1-frame snap!)
+  const maneuverCrossFade = state.maneuver.active
+    ? clamp(Math.abs(state.maneuver.progress - 0.5) / 0.14, 0, 1)
+    : 1.0;
   const forestaySag = clamp(
     (baseSag - state.main.backstay * backstaySagReduction) *
       (0.45 + 0.55 * windLoad) *
-      (caps.hasGenoa ? 1 : 0.45),
-    0.025,
+      (caps.hasGenoa ? 1 : 0.45) *
+      maneuverCrossFade,
+    0.005,
     0.44
   );
 
@@ -770,47 +777,38 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
     degToRad(28)
   );
 
-  // Real Dip-Pole Gybe for Symmetrical Spinnaker (and dip-swing for Asym-on-Pole):
-  // For Symmetrical: at p=0.18 the jaws TRIP OFF the sail (poleDetached=true!), the bare pole DIPS DOWN
-  // cleanly beneath the forestay inside the foretriangle (passing through 0° at p=0.50), rises on the
-  // NEW windward side, and RE-ATTACHES at p=0.78 while the spinnaker floats 100% forward of the forestay!
+  // Real Dip-Pole Gybe for BOTH Symmetrical Spinnaker and Asym-on-Pole:
+  // At p=0.18 the jaws TRIP OFF the sail (poleDetached=true!), the bare pole DIPS DOWN cleanly
+  // beneath the forestay inside the foretriangle (sweeping continuously through 0° at p=0.50 with ZERO jump!),
+  // rises on the NEW windward side, and RE-ATTACHES smoothly at p=0.78 while the kite stays clear forward!
   if (state.maneuver.active && state.maneuver.type === 'gybe' && polePresent) {
     const p = state.maneuver.progress;
     const startSide = state.maneuver.startTwaDeg >= 0 ? 1 : -1;
     const targetSide = -startSide;
-    if (caps.spinnaker === 'sym') {
-      if (p < 0.18) {
-        // Phase 1: Pole still attached on old windward side, easing slightly forward toward bow
-        poleSideSign = startSide;
-        const prepT = p / 0.18;
-        poleYawMag = lerp(poleYawMag, Math.min(poleYawMag, degToRad(48)), prepT);
-      } else if (p < 0.78) {
-        // Phase 2: POLE DETACHED! Bare pole dips inside foretriangle cleanly below forestay & crosses to new side!
-        poleDetached = true;
-        const dipU = (p - 0.18) / 0.60; // 0..1 across full dip
-        // Smooth signed yaw sweep from old windward side through 0° (centerline) to new windward side!
-        const endYaw = Math.min(poleYawMag, degToRad(48));
-        const signedSweep = lerp(startSide * endYaw, targetSide * endYaw, dipU * dipU * (3 - 2 * dipU));
-        poleSideSign = signedSweep >= 0 ? 1 : -1;
-        poleYawMag = Math.abs(signedSweep);
-        // Dip pitch down cleanly right above foredeck (passing safely under forestay, inside J=4.77m vs pole=4.55m!)
-        const dipBell = Math.sin(Math.PI * dipU);
-        const dipTargetPitch = Math.asin(
-          clamp((BOAT_DIMS.forestayDeckY + 0.28 - mastAtPolePre[1]) / BOAT_DIMS.poleLength, -0.45, 0.0)
-        );
-        polePitchRad = lerp(polePitchRad, dipTargetPitch, Math.pow(dipBell, 0.72));
-      } else {
-        // Phase 3: Re-attached on new windward side, squaring smoothly back to target trim!
-        poleSideSign = targetSide;
-        const settleT = (p - 0.78) / 0.22;
-        const endYaw = Math.min(poleYawMag, degToRad(48));
-        poleYawMag = lerp(endYaw, poleYawMag, settleT);
-      }
-    } else if (p > 0.22 && p < 0.78) {
-      const midT = (p - 0.22) / 0.56;
-      const dip = Math.sin(Math.PI * midT);
-      poleYawMag = lerp(poleYawMag, degToRad(8), dip);
-      polePitchRad = lerp(polePitchRad, minDeckSafePitch, dip * 0.7);
+    const endYaw = Math.min(poleYawMag, degToRad(48));
+    if (p < 0.18) {
+      // Phase 1: Pole still attached on old windward side, easing smoothly forward toward forestay
+      poleSideSign = startSide;
+      const prepT = smoothstep(0, 0.18, p);
+      poleYawMag = lerp(poleYawMag, endYaw, prepT);
+    } else if (p < 0.78) {
+      // Phase 2: POLE DETACHED! Bare pole dips inside foretriangle cleanly below forestay & crosses 0° continuously!
+      poleDetached = true;
+      const dipU = (p - 0.18) / 0.60; // 0..1 across full dip
+      const signedSweep = lerp(startSide * endYaw, targetSide * endYaw, dipU * dipU * (3 - 2 * dipU));
+      poleSideSign = signedSweep >= 0 ? 1 : -1;
+      poleYawMag = Math.abs(signedSweep);
+      // Dip pitch down cleanly right above foredeck (passing safely under forestay, inside J=4.77m vs pole=4.55m!)
+      const dipBell = Math.sin(Math.PI * dipU);
+      const dipTargetPitch = Math.asin(
+        clamp((BOAT_DIMS.forestayDeckY + 0.28 - mastAtPolePre[1]) / BOAT_DIMS.poleLength, -0.45, 0.0)
+      );
+      polePitchRad = lerp(polePitchRad, dipTargetPitch, Math.pow(dipBell, 0.72));
+    } else {
+      // Phase 3: Re-attached on new windward side, squaring smoothly back to target trim!
+      poleSideSign = targetSide;
+      const settleT = smoothstep(0.78, 1.0, p);
+      poleYawMag = lerp(endYaw, poleYawMag, settleT);
     }
   }
 
@@ -943,7 +941,9 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   let whiteSailHeelMoment = 0;
   if (main.active) {
     // Force acts ~perpendicular to boom: cos(boomAngle) is ~0.99 close-hauled, ~0.72 beam reach, ~0.20 running!
-    const mainLat = Math.cos(clamp(Math.abs(main.boomAngleRad), 0, 1.48)) * liftDriveDecay;
+    // When boom is pulled to centerline dead downwind during a gybe (AWA -> 180°), the sail is edge-on to wind -> zero lateral heel spike!
+    const deadRunEdgeFade = clamp((180 - awFinal.absAwaDeg) / 26, 0.04, 1.0);
+    const mainLat = Math.cos(clamp(Math.abs(main.boomAngleRad), 0, 1.48)) * liftDriveDecay * deadRunEdgeFade;
     // Center of effort drops dramatically when reefed (hoistScale^1.65)
     const mainAreaCE = (isFractional ? 0.62 : 0.52) * Math.pow(main.hoistScale, 1.65) * main.footScale;
     const mainPower =
@@ -1154,22 +1154,26 @@ function solveMainsail(
   const reefFootChord = getFullMainChord(rig.rigType, reefCutV);
   const footScale = clamp(reefFootChord / fullFootChord, 0.48, 1.0);
   const roachScale = rig.rigType === 'fractional' ? 1.25 : 0.82;
-  const travelerX = tackSign * m.traveler * BOAT_DIMS.travelerHalfSpan;
+  const maneuverCrossFade = state.maneuver.active
+    ? clamp(Math.abs(state.maneuver.progress - 0.5) / 0.16, 0, 1)
+    : 1.0;
+  const travelerX = tackSign * m.traveler * BOAT_DIMS.travelerHalfSpan * maneuverCrossFade;
 
   const maxBoomDeg = getMaxBoomAngleDeg(rig);
   // Full trim authority: sheet=1 pulls tight to centerline (~1.5°), and windward traveler pulls boom up to -4.0° windward!
   const sheetAngleDeg = lerp(maxBoomDeg, 1.5, m.mainSheet);
   const travelerAngleOffsetDeg = -m.traveler * 11.5 * (0.35 + 0.65 * m.mainSheet);
-  // Smooth boom crossover during a Gybe (swings cleanly across centerline around progress = 0.5)
+  // Smooth boom crossover during BOTH Tack and Gybe (passes continuously through 0° at progress = 0.5!)
   // Never allow boom to pass through leeward shrouds (maxBoomDeg)
   let boomMagDeg = clamp(sheetAngleDeg + travelerAngleOffsetDeg, -4.0, maxBoomDeg);
   if (absAwaDeg < 18) {
-    boomMagDeg = lerp(boomMagDeg * 0.15, boomMagDeg, absAwaDeg / 18);
+    boomMagDeg = lerp(0, boomMagDeg, absAwaDeg / 18);
   }
-  if (state.maneuver.active && state.maneuver.type === 'gybe') {
+  if (state.maneuver.active) {
     const distFromMid = Math.abs(state.maneuver.progress - 0.5);
-    if (distFromMid < 0.18) {
-      const crossFactor = distFromMid / 0.18; // 1 -> 0 -> 1
+    const crossWindow = state.maneuver.type === 'gybe' ? 0.18 : 0.14;
+    if (distFromMid < crossWindow) {
+      const crossFactor = smoothstep(0, crossWindow, distFromMid); // 1 -> 0 -> 1 cleanly!
       boomMagDeg *= crossFactor;
     }
   }
@@ -1185,12 +1189,13 @@ function solveMainsail(
 
   const backstayTwistBonus = rig.rigType === 'fractional' ? 5.5 : 1.5;
   const twistDeg = clamp(
-    4.5 +
+    (4.5 +
       (1 - clamp(leechDownPull, 0, 1)) * 28 +
       m.mainCunningham * 4.5 +
       m.backstay * backstayTwistBonus -
-      m.boomVang * 5.0,
-    3,
+      m.boomVang * 5.0) *
+      maneuverCrossFade,
+    state.maneuver.active ? 0 : 3,
     38
   );
   const twistRad = degToRad(twistDeg);
@@ -1401,9 +1406,26 @@ function solveGenoa(
     );
     const angleRad = degToRad(sheetAngleDeg);
     const tackZ = BOAT_DIMS.forestayDeckZ;
-    const clewX = sideSign * Math.sin(angleRad) * footLength;
+    let clewX = sideSign * Math.sin(angleRad) * footLength;
     const effectiveFootProj = footLength * (0.94 + (1 - g.jibCar) * 0.05) * Math.cos(angleRad);
-    const clewZ = tackZ + effectiveFootProj;
+    let clewZ = tackZ + effectiveFootProj;
+
+    // During a Tack or Gybe, smoothly sweep the overlapping genoa clew FORWARD around the front of the mast
+    // (z <= mastBaseZ - 0.58) so it NEVER slices through the mast tube or snaps 2m across centerline!
+    if (state.maneuver.active) {
+      const p = state.maneuver.progress;
+      const startSide = state.maneuver.startTwaDeg >= 0 ? -1 : 1;
+      const endSide = -startSide;
+      const uCross = smoothstep(0.28, 0.72, p);
+      const sideSmooth = lerp(startSide, endSide, uCross);
+      const midBell = 1 - Math.abs(sideSmooth);
+      const baseAngleRad = degToRad(clamp(lerp(62, 4.5, g.jibSheet) + lateralShiftDeg, 2.5, 70));
+      const baseClewXAbs = Math.sin(baseAngleRad) * footLength;
+      const baseClewZ = tackZ + footLength * (0.94 + (1 - g.jibCar) * 0.05) * Math.cos(baseAngleRad);
+      clewX = sideSmooth * baseClewXAbs;
+      const mastClearZ = BOAT_DIMS.mastBaseZ - 0.58;
+      clewZ = lerp(baseClewZ, Math.min(baseClewZ, mastClearZ), Math.pow(midBell, 0.7));
+    }
     clewLocal = [clewX, clewHeight, clewZ];
   }
 
@@ -1432,9 +1454,13 @@ function solveGenoa(
   const luffWrinkles = clamp((requiredLuffTension - luffTension) * 2.3, 0, 1);
   const headDrop = (1 - g.jibHalyard) * 0.65;
 
+  const genoaCrossFade = state.maneuver.active
+    ? clamp(Math.abs(state.maneuver.progress - 0.5) / 0.16, 0, 1)
+    : 1.0;
   const twistDeg = clamp(
-    13 + (0.5 - g.jibCar) * 20 + (1 - g.jibSheet) * 14 - (g.useInhauler ? g.inhauler * 3.5 : 0),
-    3.5,
+    (13 + (0.5 - g.jibCar) * 20 + (1 - g.jibSheet) * 14 - (g.useInhauler ? g.inhauler * 3.5 : 0)) *
+      genoaCrossFade,
+    state.maneuver.active ? 0 : 3.5,
     36
   );
   const twistRad = degToRad(twistDeg);
@@ -1598,14 +1624,37 @@ function solveSpinnaker(
       tackLocal = [rig.poleTipLocal[0], rig.poleTipLocal[1], rig.poleTipLocal[2]];
     }
   } else if (spinType === 'asym_pole') {
-    // Asym-on-Pole: when tack line is all the way in (1.0), tack sits RIGHT ON the pole tip jaws;
-    // easing adds a small gap line (up to ~26cm)!
     const gapLen = (1 - sp.spinTackLine) * 0.26;
-    tackLocal = [
+    const poleTack: [number, number, number] = [
       rig.poleTipLocal[0],
       rig.poleTipLocal[1] + 0.03 + gapLen * 0.88,
       rig.poleTipLocal[2] - gapLen * 0.32,
     ];
+    const bowTack: [number, number, number] = [
+      0,
+      BOAT_DIMS.forestayDeckY + 0.35,
+      rig.bowspritTipLocal[2] - 0.18,
+    ];
+    if (state.maneuver.active && state.maneuver.type === 'gybe') {
+      // Smoothly glide Asym-on-Pole tack from poleTip -> bow (p=0.18..0.46) and bow -> new poleTip (p=0.78..0.96)
+      // so tackLocal & rawClewZ NEVER have a 1-frame step jump at p=0.18 or p=0.78!
+      const p = state.maneuver.progress;
+      const bowBlend =
+        p < 0.18
+          ? 0
+          : p < 0.46
+            ? smoothstep(0.18, 0.46, p)
+            : p < 0.78
+              ? 1
+              : 1 - smoothstep(0.78, 0.96, p);
+      tackLocal = [
+        lerp(poleTack[0], bowTack[0], bowBlend),
+        lerp(poleTack[1], bowTack[1], bowBlend),
+        lerp(poleTack[2], bowTack[2], bowBlend),
+      ];
+    } else {
+      tackLocal = poleTack;
+    }
   } else {
     tackLocal = tackAnchorLocal;
   }
@@ -1758,19 +1807,51 @@ function solveSpinnaker(
   const sockFootY = tackLocal[1] + 0.15;
   const sockFootZ = lerp(tackLocal[2], headLocal[2], 0.08);
 
-  const clewPreSock: [number, number, number] =
-    isSym && rig.poleDetached
-      ? [
-          // During Sym dip-pole gybe, keep the leeward clew floating wide & FORWARD of the forestay!
-          leewardSign * 2.55,
-          2.75,
-          BOAT_DIMS.forestayDeckZ - 1.45,
-        ]
-      : [
-          lerp(rawClewX, leewardSign * 1.4, gybeSweep * 0.55),
-          rawClewY + gybeSweep * 0.35,
-          lerp(rawClewZ, tackAnchorLocal[2] - 0.8, gybeSweep * 0.65),
-        ];
+  let clewPreSock: [number, number, number];
+  if (isSym && state.maneuver.active && state.maneuver.type === 'gybe') {
+    // During Sym dip-pole gybe, smoothly blend clew forward ahead of the forestay while pole is detached
+    // (p=0.18..0.34) and smoothly back to normal sheet trim as pole re-engages (p=0.78..0.96) — ZERO 1-frame snap!
+    const p = state.maneuver.progress;
+    const floatBlend =
+      p < 0.18
+        ? 0
+        : p < 0.34
+          ? smoothstep(0.18, 0.34, p)
+          : p < 0.78
+            ? 1
+            : 1 - smoothstep(0.78, 0.96, p);
+    const floatClewX = leewardSign * 2.55;
+    const floatClewY = 2.75;
+    const floatClewZ = BOAT_DIMS.forestayDeckZ - 1.45;
+    clewPreSock = [
+      lerp(rawClewX, floatClewX, floatBlend),
+      lerp(rawClewY, floatClewY, floatBlend),
+      lerp(rawClewZ, floatClewZ, floatBlend),
+    ];
+  } else if (!isSym && state.maneuver.active && state.maneuver.type === 'gybe') {
+    // REAL ASYMMETRIC BOW-AROUND GYBE (Asym Bowsprit & Asym-on-Pole):
+    // Ease old sheet so clew floats FORWARD ahead of the forestay/bowsprit, sweep smoothly across
+    // centerline in front of the forestay (NEVER wrapping behind forestay!), then sheet onto new leeward side!
+    const p = state.maneuver.progress;
+    const oldLee = state.maneuver.startTwaDeg >= 0 ? -1 : 1;
+    const newLee = -oldLee;
+    const uCross = smoothstep(0.26, 0.74, p);
+    const sideSmooth = lerp(oldLee, newLee, uCross);
+    const frontBell = Math.sin(Math.PI * uCross); // Peaks at p=0.50 right in front of the bow!
+    const absClewX = Math.max(2.2, Math.abs(rawClewX));
+    const bowFrontZ = Math.min(BOAT_DIMS.forestayDeckZ - 1.65, rig.bowspritTipLocal[2] - 0.55);
+    clewPreSock = [
+      sideSmooth * absClewX,
+      lerp(rawClewY, Math.max(rawClewY, 3.05), frontBell * 0.7),
+      lerp(rawClewZ, bowFrontZ, Math.pow(frontBell, 0.75)),
+    ];
+  } else {
+    clewPreSock = [
+      lerp(rawClewX, leewardSign * 1.4, gybeSweep * 0.55),
+      rawClewY + gybeSweep * 0.35,
+      lerp(rawClewZ, tackAnchorLocal[2] - 0.8, gybeSweep * 0.65),
+    ];
+  }
   const clewLocal: [number, number, number] = [
     lerp(clewPreSock[0], sockFootX + leewardSign * 0.16, snufferCollapse),
     lerp(clewPreSock[1], sockFootY, snufferCollapse),
@@ -1893,11 +1974,19 @@ function solveStaysail(
   const sheetAngleRad = degToRad(sheetAngleDeg);
   // High-cut reaching clew sits cleanly above deck/rail (~2.0..2.7m)
   const clewY = lerp(2.65, 2.05, gs.gsSheet) - (gs.gsLead - 0.5) * 0.25;
-  const clewLocal: [number, number, number] = [
-    sideSign * Math.sin(sheetAngleRad) * footLength,
-    clewY,
-    tackLocal[2] + Math.cos(sheetAngleRad) * footLength,
-  ];
+  let gsClewX = sideSign * Math.sin(sheetAngleRad) * footLength;
+  let gsClewZ = tackLocal[2] + Math.cos(sheetAngleRad) * footLength;
+  if (state.maneuver.active) {
+    const p = state.maneuver.progress;
+    const startSide = state.maneuver.startTwaDeg >= 0 ? -1 : 1;
+    const endSide = -startSide;
+    const uCross = smoothstep(0.28, 0.72, p);
+    const sideSmooth = lerp(startSide, endSide, uCross);
+    const midBell = 1 - Math.abs(sideSmooth);
+    gsClewX = sideSmooth * Math.sin(sheetAngleRad) * footLength;
+    gsClewZ = lerp(gsClewZ, Math.min(gsClewZ, BOAT_DIMS.mastBaseZ - 0.48), Math.pow(midBell, 0.7));
+  }
+  const clewLocal: [number, number, number] = [gsClewX, clewY, gsClewZ];
   const leadZ = lerp(2.25, 0.85, gs.gsLead);
   const leadPointLocal: [number, number, number] = [
     sideSign * (BOAT_DIMS.jibTrackX + 0.24),
@@ -1908,7 +1997,10 @@ function solveStaysail(
   const windFactor = clamp((aws - 6) / 22, 0, 1);
   const camberDepth = clamp(0.115 - gs.gsHalyard * 0.025 + (1 - gs.gsLead) * 0.015, 0.075, 0.165);
   const draftPos = clamp(0.51 - gs.gsHalyard * 0.16 + windFactor * 0.03, 0.33, 0.53);
-  const twistDeg = clamp(lerp(22, 6, gs.gsSheet) + (0.5 - gs.gsLead) * 14, 3, 28);
+  const gsCrossFade = state.maneuver.active
+    ? clamp(Math.abs(state.maneuver.progress - 0.5) / 0.16, 0, 1)
+    : 1.0;
+  const twistDeg = clamp((lerp(22, 6, gs.gsSheet) + (0.5 - gs.gsLead) * 14) * gsCrossFade, state.maneuver.active ? 0 : 3, 28);
   const twistRad = degToRad(twistDeg);
 
   const idealAoa = lerp(14, 24, clamp((absAwaDeg - 35) / 60, 0, 1));
