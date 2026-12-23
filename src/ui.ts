@@ -777,36 +777,21 @@ export function initUI(
         'Genoa / Headsail Controls'
       );
 
-      // J1–J4 Headsail Size Selector (Light Genoa -> Heavy Storm Jib)
-      const activeJib = JIB_CUTS[state.jibCut] ?? JIB_CUTS.J2;
+      // J1–J4 Headsail Size Selector
       const jibCutRow = document.createElement('div');
-      jibCutRow.className = 'cut-selector-block';
-      jibCutRow.innerHTML = `
-        <div class="sub-row-header">
-          <span class="sub-row-label">Headsail Size (J1–J4)</span>
-          <span class="sub-row-hint">${activeJib.clothWeightOz} oz • ${activeJib.lpLabel}</span>
-        </div>
-        <div class="cut-grid">
-          ${(['J1', 'J2', 'J3', 'J4'] as JibCutId[])
-            .map((cid) => {
-              const c = JIB_CUTS[cid];
-              return `<button class="cut-btn ${state.jibCut === cid ? 'active' : ''}" data-jib-cut="${cid}" title="${c.shortDesc}">
-                <span class="cut-swatch" style="background:${c.accentColor}"></span>
-                <span class="cut-id">${cid}</span>
-                <span class="cut-sub">${c.shortLabel}</span>
-              </button>`;
-            })
-            .join('')}
-        </div>
-        <div class="cut-caption">${activeJib.shortDesc}</div>
-      `;
-      jibCutRow.querySelectorAll<HTMLButtonElement>('[data-jib-cut]').forEach((b) => {
-        b.addEventListener('click', () => {
-          state.jibCut = b.dataset.jibCut as JibCutId;
+      jibCutRow.className = 'cut-grid';
+      for (const cid of ['J1', 'J2', 'J3', 'J4'] as JibCutId[]) {
+        const c = JIB_CUTS[cid];
+        const btn = document.createElement('button');
+        btn.className = `cut-btn ${state.jibCut === cid ? 'active' : ''}`;
+        btn.innerHTML = `<span class="cut-swatch" style="background:${c.accentColor}"></span><span>${cid}</span>`;
+        btn.addEventListener('click', () => {
+          state.jibCut = cid;
           rebuildControls();
           actions.onStateChanged();
         });
-      });
+        jibCutRow.appendChild(btn);
+      }
       genoaBody.appendChild(jibCutRow);
 
       appendControlSlider(genoaBody, 'genoaFurler', state.genoa.furlAmount, (v) => (state.genoa.furlAmount = v));
@@ -906,12 +891,6 @@ export function initUI(
       }
       cutRow.addEventListener('mouseleave', hideKitePlanformPreview);
       spinBody.appendChild(cutRow);
-
-      const cutDescEl = document.createElement('div');
-      cutDescEl.className = 'cut-desc';
-      const activeSpec = isSym ? SYM_CUTS[state.symCut] : ASYM_CUTS[state.asymCut];
-      cutDescEl.textContent = `${activeSpec.label} — ${activeSpec.shortDesc}`;
-      spinBody.appendChild(cutDescEl);
 
       // Optional Snuffer Sock toggle + slider (disabled by default to keep foredeck lines clean!)
       const sockLabel = document.createElement('label');
