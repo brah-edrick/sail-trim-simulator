@@ -10,8 +10,10 @@ export interface BoatSceneHandle {
   getGooseneckPos: () => THREE.Vector3;
 }
 
-const MAST_SEGMENTS = 24;
-const STAY_SEGMENTS = 16;
+const MAST_SEGMENTS = 56;
+const MAST_RADIAL = 20;
+const STAY_SEGMENTS = 36;
+const STAY_RADIAL = 12;
 
 export function createBoatScene(): BoatSceneHandle {
   const root = new THREE.Group();
@@ -83,26 +85,26 @@ export function createBoatScene(): BoatSceneHandle {
   // 1. Clean Sculpted Sloop Hull & Deck
   buildCleanHull(hullGroup, hullMat, deckMat, cockpitMat, bootStripeMat, keelMat, alloyMat);
 
-  // Rudder (rotates cleanly during maneuvers)
+  // Rudder (NACA-0012 hydrofoil blade that rotates cleanly during maneuvers)
   const rudderPivot = new THREE.Group();
   rudderPivot.position.set(0, -0.05, 4.72);
-  const rudderGeo = new THREE.BoxGeometry(0.08, 1.45, 0.52);
+  const rudderGeo = createHydrofoilBladeGeometry(0.54, 0.34, 1.48, 0.14, 24, 10);
   const rudderMesh = new THREE.Mesh(rudderGeo, keelMat);
-  rudderMesh.position.set(0, -0.68, 0.12);
+  rudderMesh.position.set(0, -0.68, 0.14);
   rudderPivot.add(rudderMesh);
   hullGroup.add(rudderPivot);
 
   // 2. Retractable Carbon Bowsprit
   const bowspritGroup = new THREE.Group();
   const spritTube = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.055, 0.068, BOAT_DIMS.bowspritLength + 0.65, 12),
+    new THREE.CylinderGeometry(0.055, 0.068, BOAT_DIMS.bowspritLength + 0.65, 28),
     bowspritMat
   );
   spritTube.rotation.x = Math.PI / 2;
   spritTube.position.set(0, BOAT_DIMS.forestayDeckY + 0.05, BOAT_DIMS.forestayDeckZ - BOAT_DIMS.bowspritLength * 0.5 + 0.3);
   bowspritGroup.add(spritTube);
 
-  const spritTipRing = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.018, 8, 16), hardwareAccentMat);
+  const spritTipRing = new THREE.Mesh(new THREE.TorusGeometry(0.065, 0.018, 16, 36), hardwareAccentMat);
   spritTipRing.position.set(0, BOAT_DIMS.forestayDeckY + 0.07, BOAT_DIMS.forestayDeckZ - BOAT_DIMS.bowspritLength);
   bowspritGroup.add(spritTipRing);
   hullGroup.add(bowspritGroup);
@@ -133,7 +135,7 @@ export function createBoatScene(): BoatSceneHandle {
   // 4. Dynamic Bending Mast (updated cylinder segments / tube)
   const mastCurvePoints = Array.from({ length: MAST_SEGMENTS + 1 }, () => new THREE.Vector3());
   const mastMesh = new THREE.Mesh(
-    createTubeAlongPoints(mastCurvePoints, 0.085, 0.052, 10),
+    createTubeAlongPoints(mastCurvePoints, 0.085, 0.052, MAST_RADIAL),
     sparMat
   );
   mastMesh.castShadow = true;
@@ -143,7 +145,7 @@ export function createBoatScene(): BoatSceneHandle {
   const spreaderMeshes: THREE.Mesh[] = [];
   for (const spec of BOAT_DIMS.spreaders) {
     for (const side of [-1, 1]) {
-      const m = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.032, spec.span, 8), alloyMat);
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.032, spec.span, 20), alloyMat);
       m.userData = { t: spec.t, side, span: spec.span, sweep: spec.sweep, yLift: spec.yLift };
       hullGroup.add(m);
       spreaderMeshes.push(m);
@@ -152,15 +154,15 @@ export function createBoatScene(): BoatSceneHandle {
 
   // Masthead Windex (points into Apparent Wind!)
   const windexGroup = new THREE.Group();
-  const windexStem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.42, 6), alloyMat);
+  const windexStem = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.42, 12), alloyMat);
   windexStem.position.y = 0.21;
   windexGroup.add(windexStem);
   const windexVane = new THREE.Group();
   windexVane.position.y = 0.42;
-  const arrowRod = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.68, 6), new THREE.MeshStandardMaterial({ color: 0xf43f5e }));
+  const arrowRod = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.68, 12), new THREE.MeshStandardMaterial({ color: 0xf43f5e }));
   arrowRod.rotation.x = Math.PI / 2;
   windexVane.add(arrowRod);
-  const arrowTip = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 6), new THREE.MeshStandardMaterial({ color: 0xf43f5e }));
+  const arrowTip = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.16, 16), new THREE.MeshStandardMaterial({ color: 0xf43f5e }));
   arrowTip.rotation.x = -Math.PI / 2;
   arrowTip.position.z = -0.34;
   windexVane.add(arrowTip);
@@ -169,19 +171,19 @@ export function createBoatScene(): BoatSceneHandle {
 
   // 5. Standing Rigging: Forestay (curved with sag), Shrouds (Port/Stbd), Backstay
   const forestayPoints = Array.from({ length: STAY_SEGMENTS + 1 }, () => new THREE.Vector3());
-  const forestayMesh = new THREE.Mesh(createUniformTube(forestayPoints, 0.016, 6), wireMat);
+  const forestayMesh = new THREE.Mesh(createUniformTube(forestayPoints, 0.016, STAY_RADIAL), wireMat);
   hullGroup.add(forestayMesh);
 
   // Hound collar ring on mast showing clearly where forestay attaches (Fractional vs Masthead!)
-  const houndCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.12, 12), hardwareAccentMat);
+  const houndCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.12, 28), hardwareAccentMat);
   hullGroup.add(houndCollar);
 
   // Genoa Roller Furler Drum at base of forestay
   const furlerDrumGroup = new THREE.Group();
-  const drumCore = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.16, 16), sparMat);
-  const drumFlangeTop = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.025, 16), alloyMat);
+  const drumCore = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.16, 36), sparMat);
+  const drumFlangeTop = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.025, 36), alloyMat);
   drumFlangeTop.position.y = 0.085;
-  const drumFlangeBot = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.025, 16), alloyMat);
+  const drumFlangeBot = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.025, 36), alloyMat);
   drumFlangeBot.position.y = -0.085;
   furlerDrumGroup.add(drumCore, drumFlangeTop, drumFlangeBot);
   furlerDrumGroup.position.set(0, BOAT_DIMS.forestayDeckY + 0.11, BOAT_DIMS.forestayDeckZ);
@@ -190,44 +192,44 @@ export function createBoatScene(): BoatSceneHandle {
   const shroudLines: { mesh: THREE.Mesh; side: number; upper: boolean }[] = [];
   for (const side of [-1, 1]) {
     const capMesh = new THREE.Mesh(
-      createUniformTube([new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], 0.013, 6),
+      createUniformTube([new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()], 0.013, STAY_RADIAL),
       wireMat
     );
     hullGroup.add(capMesh);
     shroudLines.push({ mesh: capMesh, side, upper: true });
 
     const lowMesh = new THREE.Mesh(
-      createUniformTube([new THREE.Vector3(), new THREE.Vector3()], 0.012, 6),
+      createUniformTube([new THREE.Vector3(), new THREE.Vector3()], 0.012, STAY_RADIAL),
       wireMat
     );
     hullGroup.add(lowMesh);
     shroudLines.push({ mesh: lowMesh, side, upper: false });
   }
 
-  // 6. Boom (pivots from gooseneck on bent mast)
-  const boomMesh = new THREE.Mesh(
-    new THREE.BoxGeometry(0.11, 0.16, BOAT_DIMS.boomLength),
-    sparMat
-  );
+  // 6. Boom (sleek oval-section racing spar pivoting from gooseneck on bent mast)
+  const boomGeo = new THREE.CylinderGeometry(0.08, 0.08, BOAT_DIMS.boomLength, 24, 12);
+  boomGeo.rotateX(Math.PI / 2);
+  boomGeo.scale(0.68, 1.0, 1.0);
+  const boomMesh = new THREE.Mesh(boomGeo, sparMat);
   boomMesh.castShadow = true;
   hullGroup.add(boomMesh);
 
   // 7. Fixed-Length Spinnaker Pole & Fixed-Length Whisker Pole (never stretched/scaled!)
   const spinPoleMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.042, 0.042, BOAT_DIMS.poleLength, 10),
+    new THREE.CylinderGeometry(0.042, 0.042, BOAT_DIMS.poleLength, 24, 8),
     poleMat
   );
   spinPoleMesh.castShadow = true;
   hullGroup.add(spinPoleMesh);
 
   const whiskerPoleMesh = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.034, 0.034, BOAT_DIMS.whiskerPoleLength, 10),
+    new THREE.CylinderGeometry(0.034, 0.034, BOAT_DIMS.whiskerPoleLength, 24, 8),
     alloyMat
   );
   whiskerPoleMesh.castShadow = true;
   hullGroup.add(whiskerPoleMesh);
 
-  const poleTipRing = new THREE.Mesh(new THREE.SphereGeometry(0.068, 10, 10), hardwareAccentMat);
+  const poleTipRing = new THREE.Mesh(new THREE.SphereGeometry(0.068, 20, 20), hardwareAccentMat);
   hullGroup.add(poleTipRing);
 
   const poleCarMesh = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.18, 0.16), hardwareAccentMat);
@@ -282,7 +284,7 @@ export function createBoatScene(): BoatSceneHandle {
       const p = getMastPoint(phys.rig, t);
       mastCurvePoints[i].set(p[0], p[1], p[2]);
     }
-    updateTubeGeometry(mastMesh.geometry as THREE.BufferGeometry, mastCurvePoints, 0.085, 0.052, 10);
+    updateTubeGeometry(mastMesh.geometry as THREE.BufferGeometry, mastCurvePoints, 0.085, 0.052, MAST_RADIAL);
 
     // Hound collar at forestay attachment
     const houndPt = getMastPoint(phys.rig, phys.rig.forestayMastT);
@@ -330,7 +332,7 @@ export function createBoatScene(): BoatSceneHandle {
           [chainplate, lowerTip, upperTip, top],
           0.013,
           0.013,
-          6
+          STAY_RADIAL
         );
       } else {
         const lowerRoot = getMastPoint(phys.rig, 0.34);
@@ -340,7 +342,7 @@ export function createBoatScene(): BoatSceneHandle {
           [chainplate, top],
           0.012,
           0.012,
-          6
+          STAY_RADIAL
         );
       }
     }
@@ -351,7 +353,7 @@ export function createBoatScene(): BoatSceneHandle {
       const p = getForestayPoint(phys.rig, t, phys.leewardSign);
       forestayPoints[i].set(p[0], p[1], p[2]);
     }
-    updateTubeGeometry(forestayMesh.geometry as THREE.BufferGeometry, forestayPoints, 0.016, 0.016, 6);
+    updateTubeGeometry(forestayMesh.geometry as THREE.BufferGeometry, forestayPoints, 0.016, 0.016, STAY_RADIAL);
 
     // Update Boom
     const gn = getMastPoint(phys.rig, BOAT_DIMS.gooseneckT);
@@ -441,9 +443,9 @@ function buildCleanHull(
   keelMat: THREE.Material,
   alloyMat: THREE.Material
 ) {
-  // Parametric lofted hull from bow (-5.65) to stern (+5.45)
-  const zStations = 28;
-  const crossStations = 14; // half-profile mirrored left/right
+  // High-resolution parametric lofted hull from bow (-5.65) to stern (+5.45) (>4.5x polygons!)
+  const zStations = 64;
+  const crossStations = 28; // half-profile mirrored left/right
 
   const halfBeamAt = (u: number): number => {
     // u = 0 at bow, u = 1 at stern
@@ -511,7 +513,8 @@ function buildCleanHull(
   hullMesh.receiveShadow = true;
   parent.add(hullMesh);
 
-  // Clean cambered deck cap matching exact sheerline
+  // Smooth parabolic cambered deck cap matching exact sheerline (9 cross-stations -> zero centerline ridge!)
+  const deckCross = 8; // 9 points from port sheer (-1) to stbd sheer (+1)
   const deckPos: number[] = [];
   const deckIdx: number[] = [];
   for (let iz = 0; iz <= zStations; iz++) {
@@ -519,17 +522,20 @@ function buildCleanHull(
     const z = BOAT_DIMS.bowZ + u * (BOAT_DIMS.sternZ - BOAT_DIMS.bowZ);
     const hb = halfBeamAt(u);
     const sy = sheerYAt(u);
-    deckPos.push(-hb, sy, z);
-    deckPos.push(0, sy + 0.08, z);
-    deckPos.push(hb, sy, z);
+    for (let ic = 0; ic <= deckCross; ic++) {
+      const s = (ic / deckCross) * 2 - 1; // -1..+1
+      const camber = 0.085 * (1 - s * s);
+      deckPos.push(s * hb, sy + camber, z);
+    }
   }
+  const deckRowPts = deckCross + 1;
   for (let iz = 0; iz < zStations; iz++) {
-    const row = iz * 3;
-    const next = (iz + 1) * 3;
-    deckIdx.push(row, next, row + 1);
-    deckIdx.push(row + 1, next, next + 1);
-    deckIdx.push(row + 1, next + 1, row + 2);
-    deckIdx.push(row + 2, next + 1, next + 2);
+    const row = iz * deckRowPts;
+    const next = (iz + 1) * deckRowPts;
+    for (let ic = 0; ic < deckCross; ic++) {
+      deckIdx.push(row + ic, next + ic, row + ic + 1);
+      deckIdx.push(row + ic + 1, next + ic, next + ic + 1);
+    }
   }
   const deckGeo = new THREE.BufferGeometry();
   deckGeo.setAttribute('position', new THREE.Float32BufferAttribute(deckPos, 3));
@@ -596,8 +602,8 @@ function buildCleanHull(
     stripePtsPort.push(new THREE.Vector3(px - 0.012, py, z));
     stripePtsStbd.push(new THREE.Vector3(sx + 0.012, syPt, z));
   }
-  parent.add(new THREE.Mesh(createUniformTube(stripePtsPort, 0.04, 6), bootStripeMat));
-  parent.add(new THREE.Mesh(createUniformTube(stripePtsStbd, 0.04, 6), bootStripeMat));
+  parent.add(new THREE.Mesh(createUniformTube(stripePtsPort, 0.04, 12), bootStripeMat));
+  parent.add(new THREE.Mesh(createUniformTube(stripePtsStbd, 0.04, 12), bootStripeMat));
 
   // Sculpted Low-Profile Coachroof smoothly blending forward into the foredeck
   buildSmoothCoachroof(parent, hullMat, sheerYAt);
@@ -613,34 +619,132 @@ function buildCleanHull(
     parent.add(coaming);
 
     // Primary Winches (clean visual reference for sheets!)
-    const winch = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.18, 12), alloyMat);
+    const winch = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.18, 28), alloyMat);
     winch.position.set(side * 1.18, 1.32, 2.35);
     parent.add(winch);
 
     // Secondary Spinnaker Winches
-    const spinWinch = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.115, 0.16, 12), alloyMat);
+    const spinWinch = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.115, 0.16, 28), alloyMat);
     spinWinch.position.set(side * 1.15, 1.31, 3.45);
     parent.add(spinWinch);
   }
 
-  // Helm Pedestal & Wheel
-  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.72, 10), hullMat);
+  // Helm Pedestal & High-Detail Spoked Wheel
+  const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.72, 24), hullMat);
   pedestal.position.set(0, 1.42, 4.18);
   parent.add(pedestal);
 
-  const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.025, 8, 24), alloyMat);
+  const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.46, 0.025, 16, 48), alloyMat);
   wheel.position.set(0, 1.68, 4.25);
   parent.add(wheel);
 
-  // Fin Keel & Torpedo Bulb (visible through clear water!)
-  const keelFin = new THREE.Mesh(new THREE.BoxGeometry(0.16, 2.15, 1.15), keelMat);
-  keelFin.position.set(0, -1.55, -0.15);
+  const wheelHub = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.08, 20), alloyMat);
+  wheelHub.rotation.x = Math.PI / 2;
+  wheelHub.position.set(0, 1.68, 4.25);
+  parent.add(wheelHub);
+
+  for (let sp = 0; sp < 6; sp++) {
+    const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.90, 10), alloyMat);
+    spoke.position.set(0, 1.68, 4.25);
+    spoke.rotation.z = (sp / 6) * Math.PI;
+    parent.add(spoke);
+  }
+
+  // Hydrofoil Fin Keel & Streamlined Torpedo Bulb (visible through clear water!)
+  const keelFin = new THREE.Mesh(createHydrofoilBladeGeometry(1.25, 0.95, 2.15, 0.13, 24, 10), keelMat);
+  keelFin.position.set(0, -1.55, -0.12);
   parent.add(keelFin);
 
-  const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 1.85, 14), keelMat);
-  bulb.rotation.x = Math.PI / 2;
+  const bulb = new THREE.Mesh(createTorpedoBulbGeometry(2.05, 0.25, 28, 28), keelMat);
   bulb.position.set(0, -2.55, -0.15);
   parent.add(bulb);
+}
+
+/**
+ * Lofted symmetrical NACA-00xx hydrofoil blade (used for fin keel and spade rudder).
+ */
+function createHydrofoilBladeGeometry(
+  rootChord: number,
+  tipChord: number,
+  span: number,
+  thicknessRatio: number,
+  profileSegs: number,
+  spanSegs: number
+): THREE.BufferGeometry {
+  const ringPts = profileSegs * 2 + 1; // TE -> port side -> LE -> stbd side -> TE
+  const positions: number[] = [];
+  const indices: number[] = [];
+
+  for (let iv = 0; iv <= spanSegs; iv++) {
+    const v = iv / spanSegs; // 0 = top (root), 1 = bottom (tip)
+    const y = span * 0.5 - v * span;
+    const chord = rootChord + (tipChord - rootChord) * v;
+    const sweepZ = v * (rootChord - tipChord) * 0.35;
+    for (let ip = 0; ip < ringPts; ip++) {
+      const s = (ip / (ringPts - 1)) * 2 - 1; // -1..+1 (0 = leading edge)
+      const c = Math.abs(s); // 0 = LE, 1 = TE
+      const side = s < 0 ? -1 : 1;
+      // Classic NACA 4-digit symmetric thickness distribution
+      const yt =
+        5 *
+        thicknessRatio *
+        chord *
+        (0.2969 * Math.sqrt(Math.max(0, c)) - 0.126 * c - 0.3516 * c * c + 0.2843 * c * c * c - 0.1015 * c * c * c * c);
+      const x = side * yt;
+      const z = (c - 0.45) * chord + sweepZ;
+      positions.push(x, y, z);
+    }
+  }
+
+  for (let iv = 0; iv < spanSegs; iv++) {
+    for (let ip = 0; ip < ringPts - 1; ip++) {
+      const a = iv * ringPts + ip;
+      const b = (iv + 1) * ringPts + ip;
+      const c = (iv + 1) * ringPts + ip + 1;
+      const d = iv * ringPts + ip + 1;
+      indices.push(a, d, b);
+      indices.push(b, d, c);
+    }
+  }
+
+  // Bottom tip cap
+  const tipCenterIdx = positions.length / 3;
+  positions.push(0, -span * 0.5, (rootChord - tipChord) * 0.35);
+  const botStart = spanSegs * ringPts;
+  for (let ip = 0; ip < ringPts - 1; ip++) {
+    indices.push(tipCenterIdx, botStart + ip, botStart + ip + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Streamlined NACA-profile lathed lead torpedo keel bulb aligned along Z.
+ */
+function createTorpedoBulbGeometry(
+  length: number,
+  maxRadius: number,
+  lengthSegs: number,
+  radialSegs: number
+): THREE.BufferGeometry {
+  const pts: THREE.Vector2[] = [];
+  for (let i = 0; i <= lengthSegs; i++) {
+    const t = i / lengthSegs; // 0 = nose (-Z), 1 = tail (+Z)
+    const rNorm =
+      t <= 0 || t >= 1
+        ? 0.004
+        : Math.pow(Math.sin(Math.PI * Math.pow(t, 0.72)), 0.82);
+    pts.push(new THREE.Vector2(maxRadius * rNorm, (t - 0.5) * length));
+  }
+  const geo = new THREE.LatheGeometry(pts, radialSegs);
+  geo.rotateX(Math.PI / 2);
+  geo.scale(1.12, 0.84, 1.0); // slight racing flattened-oval bulb section
+  geo.computeVertexNormals();
+  return geo;
 }
 
 /**
@@ -653,8 +757,9 @@ function buildSmoothCoachroof(
 ) {
   const zFront = -3.35;
   const zAft = 1.25;
-  const stations = 22;
-  const ringPts = 7; // port base -> port upper -> port roof -> center crown -> stbd roof -> stbd upper -> stbd base
+  const stations = 56;
+  const ringSegs = 16; // 17 smooth rounded-shoulder points across coachroof section
+  const ringPts = ringSegs + 1;
 
   const smooth = (t: number) => {
     const c = Math.max(0, Math.min(1, t));
@@ -669,9 +774,8 @@ function buildSmoothCoachroof(
     const height = 0.36 * smooth(t / 0.48);
     // Width tapers gently forward in a sleek modern sloop planform
     const halfW = 0.38 + 0.52 * Math.pow(Math.sin(Math.min(1, t * 1.38) * (Math.PI / 2)), 0.8);
-    const topW = halfW * 0.84;
     const crown = 0.04 + height * 0.14;
-    return { z, baseY, height, halfW, topW, crown };
+    return { z, baseY, height, halfW, crown };
   };
 
   const positions: number[] = [];
@@ -679,20 +783,16 @@ function buildSmoothCoachroof(
 
   for (let i = 0; i <= stations; i++) {
     const t = i / stations;
-    const { z, baseY, height, halfW, topW, crown } = evalProfile(t);
-    const topY = baseY + height;
-    const shoulderY = baseY + height * 0.88;
+    const { z, baseY, height, halfW, crown } = evalProfile(t);
 
-    const ring: [number, number][] = [
-      [-halfW, baseY],
-      [-halfW * 0.93, shoulderY],
-      [-topW, topY],
-      [0, topY + crown],
-      [topW, topY],
-      [halfW * 0.93, shoulderY],
-      [halfW, baseY],
-    ];
-    for (const [x, y] of ring) {
+    for (let j = 0; j < ringPts; j++) {
+      // Smooth superellipse-like cabin profile from port base (-1) over rounded crown (0) to stbd base (+1)
+      const ang = (j / ringSegs) * Math.PI; // 0 = port base, PI/2 = crown, PI = stbd base
+      const c = -Math.cos(ang); // -1..+1
+      const s = Math.sin(ang);  // 0..1..0
+      const sign = c < 0 ? -1 : 1;
+      const x = sign * halfW * Math.pow(Math.abs(c), 0.72);
+      const y = baseY + (height + crown) * Math.pow(s, 0.48);
       positions.push(x, y, z);
     }
   }
@@ -734,7 +834,7 @@ function buildSmoothCoachroof(
     metalness: 0.4,
     side: THREE.DoubleSide,
   });
-  const winStations = 10;
+  const winStations = 28;
   for (const side of [-1, 1]) {
     const wPos: number[] = [];
     const wIdx: number[] = [];

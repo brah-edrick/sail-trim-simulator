@@ -42,8 +42,19 @@ export interface SailsSceneHandle {
   sampleStaysail: (u: number, v: number) => SailSurfaceSample;
 }
 
-const FURL_SEGMENTS = 20;
-const SOCK_SEGMENTS = 18;
+const FURL_SEGMENTS = 44;
+const SOCK_SEGMENTS = 42;
+// 2x2 Bicubic Catmull-Rom subdivision on every sail render mesh -> 4x polygons with silky C1 curvature
+// while keeping the calibrated XPBD physics grid untouched and blazing fast!
+const SAIL_RENDER_SUBDIV = 2;
+const MAIN_REN_U = MAIN_SIM_U * SAIL_RENDER_SUBDIV;
+const MAIN_REN_V = MAIN_SIM_V * SAIL_RENDER_SUBDIV;
+const GENOA_REN_U = GENOA_SIM_U * SAIL_RENDER_SUBDIV;
+const GENOA_REN_V = GENOA_SIM_V * SAIL_RENDER_SUBDIV;
+const SPIN_REN_U = SPIN_SIM_U * SAIL_RENDER_SUBDIV;
+const SPIN_REN_V = SPIN_SIM_V * SAIL_RENDER_SUBDIV;
+const STAYSAIL_REN_U = STAYSAIL_SIM_U * SAIL_RENDER_SUBDIV;
+const STAYSAIL_REN_V = STAYSAIL_SIM_V * SAIL_RENDER_SUBDIV;
 
 export function createSailsScene(): SailsSceneHandle {
   const group = new THREE.Group();
@@ -114,11 +125,11 @@ export function createSailsScene(): SailsSceneHandle {
     vertexColors: false,
   });
 
-  // --- Cloth-Backed BufferGeometries ---
-  const mainGeo = createGridGeometry(MAIN_SIM_U, MAIN_SIM_V);
-  const genoaGeo = createGridGeometry(GENOA_SIM_U, GENOA_SIM_V);
-  const spinGeo = createGridGeometry(SPIN_SIM_U, SPIN_SIM_V);
-  const gsGeo = createGridGeometry(STAYSAIL_SIM_U, STAYSAIL_SIM_V);
+  // --- High-Resolution 2x2 Catmull-Rom Subdivided Cloth BufferGeometries (4x polygons!) ---
+  const mainGeo = createGridGeometry(MAIN_REN_U, MAIN_REN_V);
+  const genoaGeo = createGridGeometry(GENOA_REN_U, GENOA_REN_V);
+  const spinGeo = createGridGeometry(SPIN_REN_U, SPIN_REN_V);
+  const gsGeo = createGridGeometry(STAYSAIL_REN_U, STAYSAIL_REN_V);
 
   const mainMesh = new THREE.Mesh(mainGeo, mainMat);
   mainMesh.castShadow = true;
@@ -143,27 +154,27 @@ export function createSailsScene(): SailsSceneHandle {
 
   // --- OneSails / Sailpack-style CAD Structural Quad Wireframe Overlays ---
   // Clean warp/weft quad grid + crisp perimeter/draft contours (zero messy triangle diagonals!)
-  // sharing live cloth BufferAttributes directly for zero-copy 60fps deformation!
-  const mainWire = createSailWireframeBundle(mainGeo, MAIN_SIM_U, MAIN_SIM_V, 'horizontal');
-  const genoaWire = createSailWireframeBundle(genoaGeo, GENOA_SIM_U, GENOA_SIM_V, 'horizontal');
-  const spinWire = createSailWireframeBundle(spinGeo, SPIN_SIM_U, SPIN_SIM_V, 'vertical');
-  const gsWire = createSailWireframeBundle(gsGeo, STAYSAIL_SIM_U, STAYSAIL_SIM_V, 'horizontal');
+  // sharing live 4x-density cloth BufferAttributes directly for zero-copy 60fps deformation!
+  const mainWire = createSailWireframeBundle(mainGeo, MAIN_REN_U, MAIN_REN_V, 'horizontal');
+  const genoaWire = createSailWireframeBundle(genoaGeo, GENOA_REN_U, GENOA_REN_V, 'horizontal');
+  const spinWire = createSailWireframeBundle(spinGeo, SPIN_REN_U, SPIN_REN_V, 'vertical');
+  const gsWire = createSailWireframeBundle(gsGeo, STAYSAIL_REN_U, STAYSAIL_REN_V, 'horizontal');
   group.add(mainWire.group, genoaWire.group, spinWire.group, gsWire.group);
 
   // --- 1. Mainsail Reefed Slab Bundle along boom ---
-  const reefPts = Array.from({ length: 12 }, () => new THREE.Vector3());
+  const reefPts = Array.from({ length: 28 }, () => new THREE.Vector3());
   const reefBundleMat = new THREE.MeshStandardMaterial({
     color: 0xe2e8f0,
     roughness: 0.65,
     metalness: 0.04,
   });
-  const reefBundleMesh = new THREE.Mesh(createUniformTube(reefPts, 0.11, 8), reefBundleMat);
+  const reefBundleMesh = new THREE.Mesh(createUniformTube(reefPts, 0.11, 16), reefBundleMat);
   reefBundleMesh.visible = false;
   group.add(reefBundleMesh);
 
   const reefTieMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 });
   const reefTies: THREE.Mesh[] = Array.from({ length: 5 }, () => {
-    const m = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.015, 6, 12), reefTieMat);
+    const m = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.015, 12, 28), reefTieMat);
     m.visible = false;
     group.add(m);
     return m;
@@ -176,7 +187,7 @@ export function createSailsScene(): SailsSceneHandle {
     roughness: 0.55,
     metalness: 0.05,
   });
-  const furlRollMesh = new THREE.Mesh(createUniformTube(furlRollPts, 0.06, 10), furlRollMat);
+  const furlRollMesh = new THREE.Mesh(createUniformTube(furlRollPts, 0.06, 20), furlRollMat);
   furlRollMesh.visible = false;
   group.add(furlRollMesh);
 
@@ -188,7 +199,7 @@ export function createSailsScene(): SailsSceneHandle {
     metalness: 0.04,
     side: THREE.DoubleSide,
   });
-  const sockSleeveMesh = new THREE.Mesh(createUniformTube(sockPts, 0.22, 12), sockMat);
+  const sockSleeveMesh = new THREE.Mesh(createUniformTube(sockPts, 0.22, 24), sockMat);
   sockSleeveMesh.castShadow = true;
   sockSleeveMesh.visible = false;
   group.add(sockSleeveMesh);
@@ -200,10 +211,10 @@ export function createSailsScene(): SailsSceneHandle {
     metalness: 0.22,
     side: THREE.DoubleSide,
   });
-  const bellCone = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.44, 0.52, 18, 1, true), bellMat);
+  const bellCone = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.44, 0.52, 48, 2, true), bellMat);
   bellGroup.add(bellCone);
   const bellRim = new THREE.Mesh(
-    new THREE.TorusGeometry(0.44, 0.032, 8, 22),
+    new THREE.TorusGeometry(0.44, 0.032, 16, 48),
     new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.3 })
   );
   bellRim.rotation.x = Math.PI / 2;
@@ -220,50 +231,120 @@ export function createSailsScene(): SailsSceneHandle {
   let activeSpinWireKey = '';
   let lastMainReefCutV = -1;
 
+  // Reusable scratch buffers for zero-allocation 2x2 separable Catmull-Rom bicubic subdivision
+  const maxRenCols = Math.max(MAIN_REN_U, GENOA_REN_U, SPIN_REN_U, STAYSAIL_REN_U) + 1;
+  const maxSimRows = Math.max(MAIN_SIM_V, GENOA_SIM_V, SPIN_SIM_V, STAYSAIL_SIM_V) + 1;
+  const rowSubScratch = new Float32Array(maxSimRows * maxRenCols * 3);
+
+  const flowToColor = (flow: number, shadow: number, p: number): [number, number, number] => {
+    if (shadow > 0.48) {
+      return [0.38, 0.46, 0.58];
+    } else if (flow < -0.25) {
+      const t = clamp(-flow, 0, 1);
+      return [lerp(0.55, 0.66, t), lerp(0.45, 0.24, t), lerp(0.95, 0.98, t)];
+    } else if (flow < 0.45) {
+      const t = clamp((0.45 - flow) / 0.45, 0, 1);
+      return [0.96, lerp(0.76, 0.30, t), lerp(0.22, 0.32, t)];
+    } else {
+      const lift = clamp(p, 0.15, 1.0);
+      return [lerp(0.56, 0.12, lift), lerp(0.88, 0.84, lift), lerp(0.96, 0.58, lift)];
+    }
+  };
+
   const syncClothToGeometry = (
     sim: SailClothSim,
     geo: THREE.BufferGeometry,
     writePressureColors: boolean
   ) => {
     const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
-    (posAttr.array as Float32Array).set(sim.renderPos);
+    const dst = posAttr.array as Float32Array;
+    const src = sim.renderPos;
+    const sCols = sim.cols;
+    const sRows = sim.rows;
+    const sSegU = sim.segU;
+    const sSegV = sim.segV;
+    const dCols = sSegU * 2 + 1;
+
+    // Pass 1: 1D Catmull-Rom midpoint subdivision along each horizontal row u (exact at control nodes!)
+    for (let iv = 0; iv < sRows; iv++) {
+      const sRowOff = iv * sCols;
+      const tRowOff = iv * dCols;
+      for (let iu = 0; iu < sCols; iu++) {
+        const s3 = (sRowOff + iu) * 3;
+        const d3 = (tRowOff + iu * 2) * 3;
+        rowSubScratch[d3] = src[s3];
+        rowSubScratch[d3 + 1] = src[s3 + 1];
+        rowSubScratch[d3 + 2] = src[s3 + 2];
+
+        if (iu < sSegU) {
+          const i0 = (sRowOff + Math.max(0, iu - 1)) * 3;
+          const i1 = s3;
+          const i2 = (sRowOff + iu + 1) * 3;
+          const i3 = (sRowOff + Math.min(sSegU, iu + 2)) * 3;
+          const m3 = d3 + 3;
+          rowSubScratch[m3] = (-src[i0] + 9 * src[i1] + 9 * src[i2] - src[i3]) * 0.0625;
+          rowSubScratch[m3 + 1] = (-src[i0 + 1] + 9 * src[i1 + 1] + 9 * src[i2 + 1] - src[i3 + 1]) * 0.0625;
+          rowSubScratch[m3 + 2] = (-src[i0 + 2] + 9 * src[i1 + 2] + 9 * src[i2 + 2] - src[i3 + 2]) * 0.0625;
+        }
+      }
+    }
+
+    // Pass 2: 1D Catmull-Rom midpoint subdivision along each vertical column v -> silky C1 2x2 curved mesh!
+    for (let iv = 0; iv < sRows; iv++) {
+      const tRowOff = iv * dCols;
+      const dRowOff = iv * 2 * dCols;
+      for (let iu = 0; iu < dCols; iu++) {
+        const t3 = (tRowOff + iu) * 3;
+        const d3 = (dRowOff + iu) * 3;
+        dst[d3] = rowSubScratch[t3];
+        dst[d3 + 1] = rowSubScratch[t3 + 1];
+        dst[d3 + 2] = rowSubScratch[t3 + 2];
+      }
+      if (iv < sSegV) {
+        const r0 = Math.max(0, iv - 1) * dCols;
+        const r1 = iv * dCols;
+        const r2 = (iv + 1) * dCols;
+        const r3 = Math.min(sSegV, iv + 2) * dCols;
+        const dmRowOff = (iv * 2 + 1) * dCols;
+        for (let iu = 0; iu < dCols; iu++) {
+          const i0 = (r0 + iu) * 3;
+          const i1 = (r1 + iu) * 3;
+          const i2 = (r2 + iu) * 3;
+          const i3 = (r3 + iu) * 3;
+          const dm3 = (dmRowOff + iu) * 3;
+          dst[dm3] = (-rowSubScratch[i0] + 9 * rowSubScratch[i1] + 9 * rowSubScratch[i2] - rowSubScratch[i3]) * 0.0625;
+          dst[dm3 + 1] = (-rowSubScratch[i0 + 1] + 9 * rowSubScratch[i1 + 1] + 9 * rowSubScratch[i2 + 1] - rowSubScratch[i3 + 1]) * 0.0625;
+          dst[dm3 + 2] = (-rowSubScratch[i0 + 2] + 9 * rowSubScratch[i1 + 2] + 9 * rowSubScratch[i2 + 2] - rowSubScratch[i3 + 2]) * 0.0625;
+        }
+      }
+    }
+
     posAttr.needsUpdate = true;
     geo.computeVertexNormals();
 
     if (writePressureColors) {
       const colAttr = geo.getAttribute('color') as THREE.BufferAttribute;
       const cArr = colAttr.array as Float32Array;
-      for (let i = 0; i < sim.nodeCount; i++) {
-        const flow = sim.vertexFlowState[i];
-        const shadow = sim.vertexShadow[i];
-        const p = sim.vertexPressure[i];
-
-        let r: number, g: number, b: number;
-        if (shadow > 0.48) {
-          // Mainsail wind shadow (blanketed): muted cool slate
-          r = 0.38; g = 0.46; b = 0.58;
-        } else if (flow < -0.25) {
-          // Luffing / Backwinding / Spinnaker Luff Curl (negative pressure): electric violet
-          const t = clamp(-flow, 0, 1);
-          r = lerp(0.55, 0.66, t);
-          g = lerp(0.45, 0.24, t);
-          b = lerp(0.95, 0.98, t);
-        } else if (flow < 0.45) {
-          // Stalled / Separated / Over-trimmed: warm amber -> coral red
-          const t = clamp((0.45 - flow) / 0.45, 0, 1);
-          r = lerp(0.96, 0.96, t);
-          g = lerp(0.76, 0.30, t);
-          b = lerp(0.22, 0.32, t);
-        } else {
-          // Clean Attached Laminar Lift: crisp sky-cyan -> emerald green proportional to lift pressure!
-          const lift = clamp(p, 0.15, 1.0);
-          r = lerp(0.56, 0.12, lift);
-          g = lerp(0.88, 0.84, lift);
-          b = lerp(0.96, 0.58, lift);
+      const dRows = sSegV * 2 + 1;
+      for (let div = 0; div < dRows; div++) {
+        const iv0 = div >> 1;
+        const iv1 = Math.min(sSegV, (div + 1) >> 1);
+        for (let diu = 0; diu < dCols; diu++) {
+          const iu0 = diu >> 1;
+          const iu1 = Math.min(sSegU, (diu + 1) >> 1);
+          const idx00 = iv0 * sCols + iu0;
+          const idx10 = iv0 * sCols + iu1;
+          const idx01 = iv1 * sCols + iu0;
+          const idx11 = iv1 * sCols + iu1;
+          const flow = (sim.vertexFlowState[idx00] + sim.vertexFlowState[idx10] + sim.vertexFlowState[idx01] + sim.vertexFlowState[idx11]) * 0.25;
+          const shadow = (sim.vertexShadow[idx00] + sim.vertexShadow[idx10] + sim.vertexShadow[idx01] + sim.vertexShadow[idx11]) * 0.25;
+          const p = (sim.vertexPressure[idx00] + sim.vertexPressure[idx10] + sim.vertexPressure[idx01] + sim.vertexPressure[idx11]) * 0.25;
+          const [r, g, b] = flowToColor(flow, shadow, p);
+          const out3 = (div * dCols + diu) * 3;
+          cArr[out3] = r;
+          cArr[out3 + 1] = g;
+          cArr[out3 + 2] = b;
         }
-        cArr[i * 3] = r;
-        cArr[i * 3 + 1] = g;
-        cArr[i * 3 + 2] = b;
       }
       colAttr.needsUpdate = true;
     }
@@ -383,11 +464,11 @@ export function createSailsScene(): SailsSceneHandle {
         lastMainReefCutV = m.reefCutV;
         const uvAttr = mainGeo.getAttribute('uv') as THREE.BufferAttribute;
         const uvArr = uvAttr.array as Float32Array;
-        for (let iv = 0; iv <= MAIN_SIM_V; iv++) {
-          const vAct = iv / MAIN_SIM_V;
+        for (let iv = 0; iv <= MAIN_REN_V; iv++) {
+          const vAct = iv / MAIN_REN_V;
           const vFull = lerp(m.reefCutV, 1.0, vAct);
-          for (let iu = 0; iu <= MAIN_SIM_U; iu++) {
-            const idx = iv * (MAIN_SIM_U + 1) + iu;
+          for (let iu = 0; iu <= MAIN_REN_U; iu++) {
+            const idx = iv * (MAIN_REN_U + 1) + iu;
             uvArr[idx * 2 + 1] = vFull;
           }
         }
@@ -413,7 +494,7 @@ export function createSailsScene(): SailsSceneHandle {
           reefPts,
           bundleRadius,
           bundleRadius * 0.85,
-          8
+          16
         );
         const boomDir = new THREE.Vector3().subVectors(clewPos, gooseneck).normalize();
         for (let i = 0; i < reefTies.length; i++) {
@@ -457,7 +538,7 @@ export function createSailsScene(): SailsSceneHandle {
         furlRollPts,
         rollRadius * 1.05,
         rollRadius * 0.65,
-        10
+        20
       );
     }
 
@@ -532,7 +613,7 @@ export function createSailsScene(): SailsSceneHandle {
           sockPts,
           sleeveR,
           0.14,
-          12
+          24
         );
         const mouthPos = sockPts[0];
         const mouthNext = sockPts[1];
@@ -585,10 +666,10 @@ export function createSailsScene(): SailsSceneHandle {
   return {
     group,
     update,
-    sampleMain: (u, v) => sampleGrid(mainGeo, MAIN_SIM_U, MAIN_SIM_V, u, v),
-    sampleGenoa: (u, v) => sampleGrid(genoaGeo, GENOA_SIM_U, GENOA_SIM_V, u, v),
-    sampleSpin: (u, v) => sampleGrid(spinGeo, SPIN_SIM_U, SPIN_SIM_V, u, v),
-    sampleStaysail: (u, v) => sampleGrid(gsGeo, STAYSAIL_SIM_U, STAYSAIL_SIM_V, u, v),
+    sampleMain: (u, v) => sampleGrid(mainGeo, MAIN_REN_U, MAIN_REN_V, u, v),
+    sampleGenoa: (u, v) => sampleGrid(genoaGeo, GENOA_REN_U, GENOA_REN_V, u, v),
+    sampleSpin: (u, v) => sampleGrid(spinGeo, SPIN_REN_U, SPIN_REN_V, u, v),
+    sampleStaysail: (u, v) => sampleGrid(gsGeo, STAYSAIL_REN_U, STAYSAIL_REN_V, u, v),
   };
 }
 
