@@ -410,14 +410,15 @@ function animate() {
   let offsetY = 0;
 
   if (smoothInsetBottomPx > 0.5) {
-    const topSafePx = 46;
-    offsetY = Math.max(0, (smoothInsetBottomPx - topSafePx) * 0.5);
-    const visFrac = Math.max(0.45, (vh - smoothInsetBottomPx - topSafePx) / vh);
-    targetFov = Math.min(60, BASE_CAMERA_FOV * Math.min(1.36, 0.72 / Math.min(0.72, visFrac)));
+    // Gentle upward nudge (~24% of bottom inset, capped at 11% of viewport height)
+    // so the boat clears the translucent sheet without jumping too high on screen
+    offsetY = Math.min(vh * 0.11, smoothInsetBottomPx * 0.24);
+    const visFrac = Math.max(0.5, (vh - smoothInsetBottomPx) / vh);
+    targetFov = Math.min(49, BASE_CAMERA_FOV + (1 - visFrac) * 10);
   } else if (smoothInsetRightPx > 0.5) {
-    offsetX = smoothInsetRightPx * 0.5;
-    const visWFrac = Math.max(0.48, (vw - smoothInsetRightPx) / vw);
-    targetFov = Math.min(54, BASE_CAMERA_FOV * Math.min(1.22, 0.85 / Math.min(0.85, visWFrac)));
+    offsetX = Math.min(vw * 0.14, smoothInsetRightPx * 0.34);
+    const visWFrac = Math.max(0.54, (vw - smoothInsetRightPx) / vw);
+    targetFov = Math.min(48, BASE_CAMERA_FOV + (1 - visWFrac) * 8);
   }
 
   smoothFovDeg += (targetFov - smoothFovDeg) * insetAlpha;
