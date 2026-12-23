@@ -737,25 +737,28 @@ export function initUI(
     );
 
     if (caps.hasMain) {
-      // Reefing selector (Full / Reef 1 / Reef 2 / Reef 3 — true bottom-chop slab reefing!)
+      // Reefing selector (Full / R1 / R2 / R3 — matches J1–J4 & A1–A4/S1–S4 button grid!)
       const reefRow = document.createElement('div');
-      reefRow.className = 'sub-selector-row';
-      reefRow.innerHTML = `
-        <span class="sub-selector-label">Reefing</span>
-        <div class="sub-seg-group">
-          <button class="sub-seg-btn ${state.mainReef === 0 ? 'active' : ''}" data-reef="0">Full</button>
-          <button class="sub-seg-btn ${state.mainReef === 1 ? 'active' : ''}" data-reef="1">R1</button>
-          <button class="sub-seg-btn ${state.mainReef === 2 ? 'active' : ''}" data-reef="2">R2</button>
-          <button class="sub-seg-btn ${state.mainReef === 3 ? 'active' : ''}" data-reef="3">R3</button>
-        </div>
-      `;
-      reefRow.querySelectorAll<HTMLButtonElement>('[data-reef]').forEach((b) => {
-        b.addEventListener('click', () => {
-          state.mainReef = Number(b.dataset.reef) as MainReefLevel;
+      reefRow.className = 'cut-grid';
+      const reefOptions: { level: MainReefLevel; label: string; color: string; title: string }[] = [
+        { level: 0, label: 'Full', color: '#38bdf8', title: 'Full Mainsail (100% hoist)' },
+        { level: 1, label: 'R1', color: '#22c55e', title: 'Reef 1 (chop bottom 18%)' },
+        { level: 2, label: 'R2', color: '#f59e0b', title: 'Reef 2 (chop bottom 36%)' },
+        { level: 3, label: 'R3', color: '#ef4444', title: 'Reef 3 (deep storm reef, chop 54%)' },
+      ];
+      for (const opt of reefOptions) {
+        const btn = document.createElement('button');
+        btn.className = `cut-btn ${state.mainReef === opt.level ? 'active' : ''}`;
+        btn.dataset.reef = String(opt.level);
+        btn.title = opt.title;
+        btn.innerHTML = `<span class="cut-swatch" style="background:${opt.color}"></span><span>${opt.label}</span>`;
+        btn.addEventListener('click', () => {
+          state.mainReef = opt.level;
           rebuildControls();
           actions.onStateChanged();
         });
-      });
+        reefRow.appendChild(btn);
+      }
       mainBody.appendChild(reefRow);
 
       appendControlSlider(mainBody, 'mainSheet', state.main.mainSheet, (v) => (state.main.mainSheet = v));
@@ -869,6 +872,7 @@ export function initUI(
       for (const cut of cuts) {
         const btn = document.createElement('button');
         btn.className = `cut-btn ${cut.id === activeCutId ? 'active' : ''}`;
+        btn.dataset.cut = cut.id;
         btn.title = `${cut.label}: ${cut.shortDesc} (Sweet spot ${cut.idealMinTwa}°–${cut.idealMaxTwa}° TWA)`;
         btn.innerHTML = `<span class="cut-swatch" style="background:linear-gradient(135deg,${cut.colors[0]},${cut.colors[1]})"></span><span>${cut.id}</span>`;
         btn.addEventListener('mouseenter', () => showKitePlanformPreview(cut, btn));
@@ -883,7 +887,7 @@ export function initUI(
           }
           rebuildControls();
           // Keep preview live on the newly clicked cut while cursor stays over it
-          const freshBtn = controlsScrollEl.querySelector<HTMLButtonElement>(`.cut-btn.active`);
+          const freshBtn = controlsScrollEl.querySelector<HTMLButtonElement>(`.cut-btn[data-cut="${cut.id}"]`);
           if (freshBtn) showKitePlanformPreview(cut, freshBtn);
           actions.onStateChanged();
         });
