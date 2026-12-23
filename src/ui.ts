@@ -27,6 +27,7 @@ export interface UIActions {
   onSelectCamera: (preset: CameraPreset) => void;
   onStartManeuver: (type: 'tack' | 'gybe') => void;
   onStateChanged: () => void;
+  onTouchSteer?: (dir: -1 | 0 | 1) => void;
   onGetDevExportJson: () => string;
   onImportDevJson: (jsonText: string) => { ok: boolean; cameraPreset: CameraPreset; error?: string };
 }
@@ -43,6 +44,28 @@ export function initUI(
   initialCameraPreset: CameraPreset = 'quarter'
 ): UIController {
   // DOM refs
+  const appEl = document.getElementById('app')!;
+  const hudLeftEl = document.getElementById('hud-left')!;
+  const hudBottomEl = document.getElementById('hud-bottom')!;
+  const controlPanelEl = document.getElementById('control-panel')!;
+  const mobileHudPill = document.getElementById('mobile-hud-pill') as HTMLButtonElement;
+  const pillTackDot = document.getElementById('pill-tack-dot')!;
+  const pillTwa = document.getElementById('pill-twa')!;
+  const pillBsp = document.getElementById('pill-bsp')!;
+  const pillHeel = document.getElementById('pill-heel')!;
+  const mobileRigPill = document.getElementById('mobile-rig-pill')!;
+  const btnOpenControls = document.getElementById('btn-open-controls') as HTMLButtonElement;
+  const btnCloseControls = document.getElementById('btn-close-controls') as HTMLButtonElement;
+  const btnCloseControlsMobile = document.getElementById('btn-close-controls-mobile') as HTMLButtonElement;
+  const btnCloseHud = document.getElementById('btn-close-hud') as HTMLButtonElement;
+  const btnCloseBottom = document.getElementById('btn-close-bottom') as HTMLButtonElement;
+  const controlSheetHeader = document.getElementById('control-sheet-header')!;
+  const btnDockControls = document.getElementById('btn-dock-controls') as HTMLButtonElement;
+  const btnDockView = document.getElementById('btn-dock-view') as HTMLButtonElement;
+  const btnDockHud = document.getElementById('btn-dock-hud') as HTMLButtonElement;
+  const btnMobileSteerL = document.getElementById('btn-mobile-steer-l') as HTMLButtonElement;
+  const btnMobileSteerR = document.getElementById('btn-mobile-steer-r') as HTMLButtonElement;
+
   const tackBadge = document.getElementById('tack-badge')!;
   const valTwa = document.getElementById('val-twa')!;
   const valAwa = document.getElementById('val-awa')!;
@@ -106,7 +129,154 @@ export function initUI(
   const planformStatsEl = document.getElementById('planform-stats')!;
   const planformDescEl = document.getElementById('planform-desc')!;
 
+  // --- Responsive Dismissible Panels & Mobile Bottom Sheet State ---
+  const mobileMedia = window.matchMedia('(max-width: 820px), (max-height: 520px)');
+  const coarsePointerMedia = window.matchMedia('(pointer: coarse)');
+  let isMobile = mobileMedia.matches;
+  let controlsOpen = !isMobile;
+  let hudOpen = !isMobile;
+  let viewOpen = !isMobile;
+
+  function applyDrawerState() {
+    controlPanelEl.classList.toggle('dismissed', !controlsOpen);
+    hudLeftEl.classList.toggle('dismissed', !hudOpen);
+    hudBottomEl.classList.toggle('dismissed', !viewOpen);
+    appEl.classList.toggle('controls-dismissed', !controlsOpen);
+    mobileHudPill.classList.toggle('hidden', hudOpen);
+    btnOpenControls.classList.toggle('hidden', controlsOpen || isMobile);
+
+    btnDockControls.classList.toggle('active', controlsOpen);
+    btnDockControls.setAttribute('aria-expanded', String(controlsOpen));
+    btnDockView.classList.toggle('active', viewOpen);
+    btnDockView.setAttribute('aria-expanded', String(viewOpen));
+    btnDockHud.classList.toggle('active', hudOpen);
+    btnDockHud.setAttribute('aria-expanded', String(hudOpen));
+
+    if (!controlsOpen) {
+      hideKitePlanformPreview();
+      setHighlight(null);
+    }
+  }
+
+  function setControlsOpen(open: boolean) {
+    controlsOpen = open;
+    if (isMobile && open) {
+      hudOpen = false;
+      viewOpen = false;
+    }
+    applyDrawerState();
+  }
+
+  function setHudOpen(open: boolean) {
+    hudOpen = open;
+    if (isMobile && open) {
+      controlsOpen = false;
+      viewOpen = false;
+    }
+    applyDrawerState();
+  }
+
+  function setViewOpen(open: boolean) {
+    viewOpen = open;
+    if (isMobile && open) {
+      controlsOpen = false;
+      hudOpen = false;
+    }
+    applyDrawerState();
+  }
+
+  btnOpenControls.addEventListener('click', () => setControlsOpen(true));
+  btnCloseControls.addEventListener('click', () => setControlsOpen(false));
+  btnCloseControlsMobile.addEventListener('click', () => setControlsOpen(false));
+  btnCloseHud.addEventListener('click', () => setHudOpen(false));
+  btnCloseBottom.addEventListener('click', () => setViewOpen(false));
+  mobileHudPill.addEventListener('click', () => setHudOpen(true));
+
+  btnDockControls.addEventListener('click', () => setControlsOpen(!controlsOpen));
+  btnDockView.addEventListener('click', () => setViewOpen(!viewOpen));
+  btnDockHud.addEventListener('click', () => setHudOpen(!hudOpen));
+
+  // Swipe down on the mobile trim sheet grab header to dismiss smoothly
+  let sheetTouchStartY: number | null = null;
+  let sheetDragDy = 0;
+  controlSheetHeader.addEventListener(
+    'touchstart',
+    (e) => {
+      if (!isMobile || e.touches.length !== 1) return;
+      sheetTouchStartY = e.touches[0].clientY;
+      sheetDragDy = 0;
+      controlPanelEl.style.transition = 'none';
+    },
+    { passive: true }
+  );
+  controlSheetHeader.addEventListener(
+    'touchmove',
+    (e) => {
+      if (sheetTouchStartY === null || e.touches.length !== 1) return;
+      const dy = e.touches[0].clientY - sheetTouchStartY;
+      if (dy > 0) {
+        sheetDragDy = dy;
+        controlPanelEl.style.transform = `translateY(${Math.min(dy, 260)}px)`;
+      }
+    },
+    { passive: true }
+  );
+  const finishSheetDrag = () => {
+    if (sheetTouchStartY === null) return;
+    controlPanelEl.style.transition = '';
+    controlPanelEl.style.transform = '';
+    const shouldDismiss = sheetDragDy > 48;
+    sheetTouchStartY = null;
+    sheetDragDy = 0;
+    if (shouldDismiss) setControlsOpen(false);
+  };
+  controlSheetHeader.addEventListener('touchend', finishSheetDrag, { passive: true });
+  controlSheetHeader.addEventListener('touchcancel', finishSheetDrag, { passive: true });
+
+  // Sync cleanly when crossing the desktop/mobile breakpoint (e.g. rotating tablet or resizing window)
+  const onBreakpointChange = (e: MediaQueryListEvent) => {
+    isMobile = e.matches;
+    if (isMobile) {
+      controlsOpen = false;
+      hudOpen = false;
+      viewOpen = false;
+    } else {
+      controlsOpen = true;
+      hudOpen = true;
+      viewOpen = true;
+    }
+    applyDrawerState();
+  };
+  mobileMedia.addEventListener('change', onBreakpointChange);
+
+  // Touch & pointer hold steering on mobile dock arrows + HUD A/D keys
+  function bindSteerHold(el: HTMLElement, dir: -1 | 1) {
+    const start = (e: PointerEvent) => {
+      e.preventDefault();
+      try {
+        el.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore if capture unsupported
+      }
+      actions.onTouchSteer?.(dir);
+    };
+    const stop = () => {
+      actions.onTouchSteer?.(0);
+    };
+    el.addEventListener('pointerdown', start);
+    el.addEventListener('pointerup', stop);
+    el.addEventListener('pointercancel', stop);
+    el.addEventListener('lostpointercapture', stop);
+  }
+  bindSteerHold(btnMobileSteerL, 1);
+  bindSteerHold(btnMobileSteerR, -1);
+  bindSteerHold(keySteerA, 1);
+  bindSteerHold(keySteerD, -1);
+
+  applyDrawerState();
+
   function showKitePlanformPreview(cut: KiteCutSpec, anchorEl: HTMLElement) {
+    if (isMobile || coarsePointerMedia.matches) return;
     const hoist: KiteHoistType = state.rigType === 'masthead' ? 'masthead' : state.kiteHoist;
     const plan = buildFlattenedKitePlanform(cut, hoist);
     const { svg } = renderFlattenedKiteSvg(plan);
@@ -524,8 +694,15 @@ export function initUI(
     if (e.target === devModalBackdrop) closeDevExportModal();
   });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !devModalBackdrop.classList.contains('hidden')) {
-      closeDevExportModal();
+    if (e.key === 'Escape') {
+      if (!devModalBackdrop.classList.contains('hidden')) {
+        closeDevExportModal();
+      } else if (isMobile && (controlsOpen || hudOpen || viewOpen)) {
+        controlsOpen = false;
+        hudOpen = false;
+        viewOpen = false;
+        applyDrawerState();
+      }
     }
   });
 
@@ -726,9 +903,11 @@ export function initUI(
     kiteHoistWrap.classList.toggle('hidden', !showKiteHoist);
     kiteHoistBtns.forEach((b) => b.classList.toggle('active', b.dataset.hoist === state.kiteHoist));
 
-    rigSummaryPill.textContent =
+    const rigLabel =
       (state.rigType === 'fractional' ? '7/8 Fractional' : 'Masthead') +
       (state.bowsprit ? ' + Sprit' : '');
+    rigSummaryPill.textContent = rigLabel;
+    mobileRigPill.textContent = rigLabel;
 
     rebuildPosButtons();
 
@@ -1099,6 +1278,12 @@ export function initUI(
     valBsp.textContent = `${phys.boatSpeedKnots.toFixed(1)} kt`;
     valHeel.textContent = `${Math.round(Math.abs(radToDeg(phys.heelRad)))}°`;
 
+    // Sync compact mobile / minimized telemetry pill
+    pillTackDot.className = `pill-tack-dot ${isStbd ? 'stbd' : 'port'}`;
+    pillTwa.textContent = `${Math.round(phys.absTwaDeg)}°`;
+    pillBsp.textContent = `${phys.boatSpeedKnots.toFixed(1)} kt`;
+    pillHeel.textContent = `${Math.round(Math.abs(radToDeg(phys.heelRad)))}°`;
+
     // Blend real cloth aerodynamic efficiency with tactical trim efficiency
     const effPct = Math.round(((phys.totalEfficiency + live.aeroEfficiency) * 0.5) * 100);
     valEff.textContent = `${effPct}%`;
@@ -1142,6 +1327,8 @@ export function initUI(
     valHdg.textContent = `${String(compassDeg).padStart(3, '0')}°`;
     keySteerA.classList.toggle('active', state.steerInput > 0.15);
     keySteerD.classList.toggle('active', state.steerInput < -0.15);
+    btnMobileSteerL.classList.toggle('active', state.steerInput > 0.15);
+    btnMobileSteerR.classList.toggle('active', state.steerInput < -0.15);
 
     // Sync sliders & TWA live while steering with A/D or while continuous Auto-Trim is active!
     if (Math.abs(state.steerInput) > 0.01) {

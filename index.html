@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>Sail Control Studio — Interactive 3D Sail Trim Simulator</title>
     <meta
       name="description"
@@ -30,6 +30,35 @@
     <div id="app">
       <div id="viewport"></div>
 
+      <!-- Compact Live Telemetry Pill (shown whenever Telemetry HUD is dismissed — default on mobile) -->
+      <button
+        id="mobile-hud-pill"
+        class="mobile-hud-pill glass-panel hidden"
+        type="button"
+        title="Expand Telemetry &amp; Draft Scan HUD"
+        aria-label="Open telemetry and sail diagnostics"
+      >
+        <span id="pill-tack-dot" class="pill-tack-dot stbd"></span>
+        <span class="pill-stat"><em class="pill-lbl">TWA</em> <strong id="pill-twa">45°</strong></span>
+        <span class="pill-sep">·</span>
+        <span class="pill-stat"><em class="pill-lbl">SPD</em> <strong id="pill-bsp" class="accent">6.8 kt</strong></span>
+        <span class="pill-sep">·</span>
+        <span class="pill-stat"><em class="pill-lbl">HEEL</em> <strong id="pill-heel">16°</strong></span>
+        <span class="pill-expand-icon" aria-hidden="true">▾</span>
+      </button>
+
+      <!-- Desktop Floating Reopen Button (shown when Control Panel is dismissed on desktop) -->
+      <button
+        id="btn-open-controls"
+        class="reopen-controls-btn glass-panel hidden"
+        type="button"
+        title="Show Sail Trim Controls"
+        aria-label="Open Sail Trim Controls"
+      >
+        <span class="reopen-icon" aria-hidden="true">☰</span>
+        <span>Trim Menu</span>
+      </button>
+
       <!-- Top-left Telemetry & Sail Shape Diagnostics -->
       <aside id="hud-left" class="glass-panel">
         <div class="hud-header">
@@ -37,7 +66,18 @@
             <span class="brand-dot"></span>
             <h1>Sail Control Studio</h1>
           </div>
-          <span id="tack-badge" class="badge badge-starboard">STBD TACK</span>
+          <div class="hud-header-right">
+            <span id="tack-badge" class="badge badge-starboard">STBD TACK</span>
+            <button
+              id="btn-close-hud"
+              class="panel-dismiss-btn"
+              type="button"
+              title="Minimize Telemetry HUD"
+              aria-label="Minimize Telemetry HUD"
+            >
+              ×
+            </button>
+          </div>
         </div>
 
         <div class="metrics-grid">
@@ -117,6 +157,18 @@
 
       <!-- Bottom-left Camera & Visual Overlays -->
       <div id="hud-bottom" class="glass-panel">
+        <div class="sheet-mini-header">
+          <span class="section-label">VIEW &amp; OVERLAYS</span>
+          <button
+            id="btn-close-bottom"
+            class="panel-dismiss-btn"
+            type="button"
+            title="Close View &amp; Overlays"
+            aria-label="Close View and Overlays"
+          >
+            ×
+          </button>
+        </div>
         <div class="toolbar-group">
           <span class="toolbar-label">VIEW</span>
           <button class="chip-btn active" data-cam="quarter">3/4 Quarter</button>
@@ -146,13 +198,44 @@
         </div>
       </div>
 
-      <!-- Right Control Panel -->
+      <!-- Right Control Panel (Slide-over on Desktop, Bottom Sheet on Mobile) -->
       <aside id="control-panel" class="glass-panel">
-        <div class="panel-top">
-          <div class="section-header-row">
-            <span class="section-label">RIG &amp; BOWSPRIT</span>
-            <span id="rig-summary-pill" class="rig-pill">7/8 Fractional</span>
+        <div id="control-sheet-header" class="panel-sheet-header">
+          <div class="sheet-grab-bar" aria-hidden="true"></div>
+          <div class="sheet-header-row">
+            <div class="sheet-title-wrap">
+              <span class="section-label">SAIL TRIM CONTROLS</span>
+              <span id="mobile-rig-pill" class="rig-pill">7/8 Fractional</span>
+            </div>
+            <button
+              id="btn-close-controls-mobile"
+              class="panel-dismiss-btn sheet-done-btn"
+              type="button"
+              title="Dismiss Trim Menu"
+              aria-label="Dismiss Trim Menu"
+            >
+              Done
+            </button>
           </div>
+        </div>
+
+        <div class="panel-body-scroll">
+          <div class="panel-top">
+            <div class="section-header-row">
+              <span class="section-label">RIG &amp; BOWSPRIT</span>
+              <div class="panel-top-right">
+                <span id="rig-summary-pill" class="rig-pill">7/8 Fractional</span>
+                <button
+                  id="btn-close-controls"
+                  class="panel-dismiss-btn desktop-only-dismiss"
+                  type="button"
+                  title="Hide Trim Menu"
+                  aria-label="Hide Trim Menu"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
           <div class="rig-config-row">
             <div class="segmented" id="rig-type-seg">
               <button class="seg-btn active" data-rig="fractional">Fractional</button>
@@ -225,8 +308,43 @@
           <div id="wind-sliders" class="slider-group compact"></div>
         </div>
 
-        <div id="controls-scroll" class="controls-scroll"></div>
+          <div id="controls-scroll" class="controls-scroll"></div>
+        </div>
       </aside>
+
+      <!-- Mobile Floating Bottom Action Dock -->
+      <nav id="mobile-dock" class="mobile-dock glass-panel" aria-label="Mobile controls">
+        <div class="dock-steer-group" aria-label="Helm steering">
+          <button
+            id="btn-mobile-steer-l"
+            class="dock-btn dock-steer-btn"
+            type="button"
+            title="Hold to steer Port (Left)"
+            aria-label="Steer Port"
+          >
+            ◀
+          </button>
+          <button
+            id="btn-mobile-steer-r"
+            class="dock-btn dock-steer-btn"
+            type="button"
+            title="Hold to steer Starboard (Right)"
+            aria-label="Steer Starboard"
+          >
+            ▶
+          </button>
+        </div>
+        <button id="btn-dock-controls" class="dock-btn dock-primary" type="button" aria-expanded="false">
+          <span class="dock-icon" aria-hidden="true">☰</span>
+          <span>Trim Menu</span>
+        </button>
+        <button id="btn-dock-view" class="dock-btn" type="button" aria-expanded="false">
+          <span>View</span>
+        </button>
+        <button id="btn-dock-hud" class="dock-btn" type="button" aria-expanded="false">
+          <span>Stats</span>
+        </button>
+      </nav>
 
       <!-- Flattened Sailmaker Planform Hover Preview (A1-A4 / S1-S4) -->
       <div id="kite-planform-popover" class="kite-planform-popover glass-panel hidden" aria-hidden="true">

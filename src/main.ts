@@ -120,6 +120,13 @@ function setCameraPreset(preset: CameraPreset, instant = false) {
       break;
   }
 
+  // Pull camera slightly further back on narrow portrait screens so the full rig & kite fit cleanly
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  if (aspect < 0.85 && preset !== 'helm') {
+    const zoomOut = Math.min(1.48, 1.0 + (0.85 - aspect) * 1.08);
+    localPos.sub(localLook).multiplyScalar(zoomOut).add(localLook);
+  }
+
   // Rotate local camera coordinates by current boatHeadingRad around Y
   const rot = new THREE.Euler(0, state.boatHeadingRad, 0);
   localPos.applyEuler(rot);
@@ -218,6 +225,8 @@ function stepManeuver(dt: number) {
 let latestPhys: PhysicsOutput | null = null;
 let latestLive: LiveSailTelemetry | null = null;
 
+let touchSteerDir: -1 | 0 | 1 = 0;
+
 // --- Initialize UI ---
 const ui = initUI(
   state,
@@ -229,6 +238,9 @@ const ui = initUI(
     },
     onStartManeuver: (type) => startManeuver(type),
     onStateChanged: () => scheduleSaveSettings(),
+    onTouchSteer: (dir) => {
+      touchSteerDir = dir;
+    },
     onGetDevExportJson: () => buildDevExportSnapshot(state, activeCameraPreset, latestPhys, latestLive),
     onImportDevJson: (jsonText) => {
       const res = importDevSettingsJson(state, jsonText, activeCameraPreset);
@@ -277,6 +289,7 @@ window.addEventListener('keyup', (e) => {
 
 window.addEventListener('blur', () => {
   heldKeys.clear();
+  touchSteerDir = 0;
 });
 
 // --- Main Animation Loop ---
@@ -285,7 +298,8 @@ let elapsed = 0;
 let lastBoatSpeedKnots = 6.5;
 
 function stepBoatNavigation(dt: number) {
-  const rawSteer = (heldKeys.has('a') ? 1 : 0) - (heldKeys.has('d') ? 1 : 0);
+  const keySteer = (heldKeys.has('a') ? 1 : 0) - (heldKeys.has('d') ? 1 : 0);
+  const rawSteer = keySteer !== 0 ? keySteer : touchSteerDir;
   if (rawSteer !== 0 && state.maneuver.active) {
     // Manual helm input takes immediate control from automated Tack/Gybe
     state.maneuver.active = false;
