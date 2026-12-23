@@ -409,6 +409,33 @@ export interface IdealTrimOptions {
 }
 
 /**
+ * Shared razor-edge ideal spinnaker sheet trim curve (0..1) for a given kite type,
+ * apparent wind angle (AWA), and cut mid-girth ratio (SMG).
+ * Calibrated to real racing trim ("ease until upper luff just starts to curl, then trim back in"):
+ * - Ideal sits ~5–7% above initial luff curl and ~10–14% above full collapse across ALL reaches & runs!
+ * - Reacher cuts (A1/A3, S1/S3, lower SMG) trim slightly tighter than deep runner cuts (A2/A4, S2/S4).
+ */
+export function computeIdealSpinSheet(
+  spinType: 'asym' | 'sym' | 'asym_pole',
+  absAwaDeg: number,
+  cutSmgRatio = 0.92
+): number {
+  const cutBias = (0.94 - cutSmgRatio) * 0.10;
+  if (spinType === 'sym') {
+    const t = clamp((absAwaDeg - 54) / 110, 0, 1);
+    return clamp(lerp(0.84, 0.30, Math.pow(t, 0.84)) + cutBias, 0.29, 0.88);
+  }
+  if (spinType === 'asym_pole') {
+    const t = clamp((absAwaDeg - 52) / 98, 0, 1);
+    return clamp(lerp(0.87, 0.42, Math.pow(t, 0.96)) + cutBias, 0.36, 0.89);
+  }
+  // Free-flying Asym on bowsprit/stemhead: eases boldly forward on broad reaches so the luff stays
+  // projected right on the razor's edge of curl (~4-6% above upper-luff curl, ~8-12% above full collapse)!
+  const t = clamp((absAwaDeg - 48) / 76, 0, 1);
+  return clamp(lerp(0.85, 0.41, Math.pow(t, 0.98)) + cutBias, 0.35, 0.89);
+}
+
+/**
  * Predicts steady sailed boat speed (knots) for a given rig, sail plan, reef/cut/GS config,
  * TWA, and TWS so BOTH `computeIdealTrim` and `solvePhysics`'s preliminary apparent-wind pass
  * agree closely with the final solved speed & AWA (eliminating 12–16° AWA drift on fast reaches!).
@@ -606,9 +633,9 @@ export function computeIdealTrim(
   const jibCunningham = clamp(windFactor * 0.52, 0.05, 0.75);
   const jibHalyard = clamp(0.76 + windFactor * 0.20, 0.74, 0.96);
 
-  // 4. Spinnaker: Trim sheet & guy directly to Apparent Wind Angle so tight reaches stay crisp & filled
-  //    without curling OR choking, and deep runs square smoothly into clear air!
-  const spinAwaNorm = clamp((absAwaDeg - 44) / 118, 0, 1);
+  // 4. Spinnaker: Trim sheet & guy right to the razor's edge of luff curl for this exact AWA & cut
+  //    ("ease until it curls, then trim back in 2 inches") so easing 5–7% curls the upper luff
+  //    and easing 10–14% dumps the kite into full thrashing collapse!
   const spinTwaNorm = clamp((absTwaDeg - 88) / 86, 0, 1);
   const spinGuy =
     foresail === 'sym'
@@ -616,12 +643,14 @@ export function computeIdealTrim(
       : foresail === 'asym_pole'
         ? clamp(lerp(0.03, 0.88, Math.pow(spinTwaNorm, 1.45)), 0.03, 0.90)
         : 0.5;
-  const spinSheet =
+  const activeSpinCut =
     foresail === 'sym'
-      ? clamp(lerp(0.85, 0.43, Math.pow(spinAwaNorm, 0.84)), 0.40, 0.86)
-      : foresail === 'asym_pole'
-        ? clamp(lerp(0.88, 0.40, Math.pow(spinAwaNorm, 0.85)), 0.34, 0.89)
-        : clamp(lerp(0.86, 0.40, Math.pow(spinAwaNorm, 0.88)), 0.34, 0.88);
+      ? SYM_CUTS[opts.symCut ?? 'S2']
+      : ASYM_CUTS[opts.asymCut ?? 'A2'];
+  const spinSheet =
+    foresail === 'sym' || foresail === 'asym' || foresail === 'asym_pole'
+      ? computeIdealSpinSheet(foresail, absAwaDeg, activeSpinCut.smgRatio)
+      : 0.65;
   const spinTackLine =
     foresail === 'asym'
       ? clamp(lerp(0.98, bowsprit ? 0.24 : 0.14, Math.pow(spinTwaNorm, 0.85)), 0.14, 0.98)
@@ -1848,20 +1877,18 @@ function solveSpinnaker(
     }
   }
 
-  // Optimal sheet depends on AWA & cut type (reacher cuts sheet slightly tighter than runner cuts)
-  const cutSheetBias = (1.0 - cut.smgRatio) * 0.16;
-  const idealSheet = clamp(
-    lerp(0.84, 0.36, clamp((absAwaDeg - 46) / 112, 0, 1)) + cutSheetBias,
-    0.26,
-    0.88
-  );
+  // Optimal sheet uses the exact shared razor-edge curve for this kite type, AWA, and cut SMG!
+  const idealSheet =
+    spinType === 'sym' || spinType === 'asym' || spinType === 'asym_pole'
+      ? computeIdealSpinSheet(spinType, absAwaDeg, cut.smgRatio)
+      : 0.65;
 
-  // Luff curl behavior differs between reaching (crisp/sensitive) and dead running (parachute mode on Sym)
-  const reachSensitivity = isSym ? clamp(1 - (absTwaDeg - 138) / 42, 0.28, 1.0) : 1.0;
+  // Luff curl behavior: razor-edge sensitive on all reaches & broad reaches!
+  // Easing ~4–7% past ideal curls the upper luff; easing ~10–14% collapses the kite cleanly!
+  const reachSensitivity = isSym ? clamp(1 - (absTwaDeg - 152) / 30, 0.42, 1.0) : 1.0;
   const hardMinTwa = isSym ? 88 : 74;
   const tooHighError = clamp((hardMinTwa - absTwaDeg) / 18, 0, 1);
-  // Real spinnaker sheet sensitivity: easing ~12-22% past the sweet spot triggers rapid luff curl & collapse!
-  const sheetEaseCurl = clamp((idealSheet - sp.spinSheet - 0.04) * 3.8 * reachSensitivity, 0, 1);
+  const sheetEaseCurl = clamp((idealSheet - sp.spinSheet - 0.025) * 6.8 * reachSensitivity, 0, 1);
   const overSquaredPoleCurl =
     isSym && absTwaDeg < 135 ? clamp((sp.spinGuy - idealGuy - 0.22) * 1.8, 0, 0.85) : 0;
   const tackReachCurl =
@@ -1878,12 +1905,13 @@ function solveSpinnaker(
     1
   );
 
-  const overTrim = clamp((sp.spinSheet - (idealSheet + 0.13)) * 2.4, 0, 1);
+  const overTrim = clamp((sp.spinSheet - (idealSheet + 0.12)) * 2.8, 0, 1);
 
-  // Full Collapse: occurs when pointing too high, massively over-easing, heavily blanketed, or mid-gybe
+  // Full Collapse: triggers sharply once luff curl exceeds ~45% (~9–12% ease past razor-edge ideal!),
+  // or when pointing too high, heavily blanketed, or mid-gybe
   const collapseAmount = clamp(
     Math.max(
-      clamp((luffCurl - 0.52) / 0.48, 0, 1),
+      clamp((luffCurl - 0.42) / 0.48, 0, 1),
       clamp((blanketing - 0.48) / 0.42, 0, 1),
       tooHighError,
       gybeSweep * 0.7
@@ -1942,10 +1970,10 @@ function solveSpinnaker(
       5.45
     );
   } else {
-    // Asymmetric kite (A-sail): nonlinear sheet curve gives fine resolution in the working zone (9°..46°)
-    // and full weathervaning rope payout up to 108° when eased so over-easing genuinely curls & collapses the kite!
+    // Asymmetric kite (A-sail): smooth near-linear sheet payout across the full working range (8.5°..114°)
+    // so every 5% ease visibly projects the clew forward ~5° and takes the luff right across the curl edge!
     const footChord = sfMeters * lerp(0.77, 0.70, sheetEase);
-    const footAngleDeg = clamp(lerp(9.0, 108.0, Math.pow(sheetEase, 1.20)) - sp.spinTwingSheet * 5, 7.0, 108);
+    const footAngleDeg = clamp(lerp(8.5, 114.0, Math.pow(sheetEase, 1.04)) - sp.spinTwingSheet * 5, 7.0, 114);
     const footAngleRad = degToRad(footAngleDeg);
     rawClewX = leewardSign * Math.sin(footAngleRad) * footChord;
     rawClewZ = tackLocal[2] + Math.cos(footAngleRad) * footChord;
@@ -2129,6 +2157,7 @@ function solveSpinnaker(
     overTrim,
     blanketing,
     rollOscillation,
+    idealSheet,
     efficiency,
     luffTelltale,
     leechTelltale,

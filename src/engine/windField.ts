@@ -50,12 +50,14 @@ export interface WindFieldContext {
   genoaClewZ: number;
   genoaSheetTightness: number; // 0..1
   genoaInhauler: number;       // 0..1
-  // Spinnaker slot interaction (for reaching backwind onto mainsail!)
+  // Spinnaker slot interaction (for reaching backwind onto mainsail & razor-edge sheet tension!)
   spinActive: boolean;
+  spinType: 'none' | 'asym' | 'sym' | 'asym_pole';
   spinOpenFrac: number;
   spinClewX: number;
   spinClewZ: number;
   spinSheetTightness: number;  // 0..1
+  spinIdealSheet: number;      // 0..1 razor-edge ideal sheet trim for sailed AWA & cut
   // Genoa Staysail (GS) inner-slot interaction onto lower mainsail!
   gsActive: boolean;
   gsClewX: number;
@@ -94,9 +96,11 @@ export function buildWindFieldContext(params: {
   genoaSheet: number;
   genoaInhauler: number;
   spinActive: boolean;
+  spinType?: 'none' | 'asym' | 'sym' | 'asym_pole';
   spinOpenFrac: number;
   spinClewLocal: [number, number, number];
   spinSheet: number;
+  spinIdealSheet?: number;
   gsActive?: boolean;
   gsClewLocal?: [number, number, number];
   gsSheet?: number;
@@ -133,10 +137,12 @@ export function buildWindFieldContext(params: {
     genoaSheetTightness: params.genoaSheet,
     genoaInhauler: params.genoaInhauler,
     spinActive: params.spinActive,
+    spinType: params.spinType ?? 'none',
     spinOpenFrac: params.spinOpenFrac,
     spinClewX: params.spinClewLocal[0],
     spinClewZ: params.spinClewLocal[2],
     spinSheetTightness: params.spinSheet,
+    spinIdealSheet: params.spinIdealSheet ?? 0.65,
     gsActive: params.gsActive ?? false,
     gsClewX: params.gsClewLocal ? params.gsClewLocal[0] : 0,
     gsClewZ: params.gsClewLocal ? params.gsClewLocal[2] : 0,

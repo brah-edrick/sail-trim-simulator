@@ -565,6 +565,7 @@ export interface SpinnakerAeroState {
   overTrim: number;          // 0..1 choked/over-sheeted
   blanketing: number;        // 0..1 mainsail wind shadow collapse
   rollOscillation: number;   // -1..1 side-to-side instability
+  idealSheet: number;        // 0..1 razor-edge ideal sheet trim for current AWA & cut
   efficiency: number;
   luffTelltale: number[];
   leechTelltale: number[];
