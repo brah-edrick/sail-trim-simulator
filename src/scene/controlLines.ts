@@ -2,7 +2,17 @@ import * as THREE from 'three';
 import { BOAT_DIMS, clamp, getForestayPoint, getMainClewT, getMastPoint, lerp } from '../physics';
 import { AppState, CONTROL_METADATA, ControlLineId, PhysicsOutput, RigState } from '../types';
 import { BoatSceneHandle, createUniformTube, updateTubeGeometry } from './boat';
-import { MAIN_SIM_U, MAIN_SIM_V, SailPhysicsEngine } from '../engine/sailEngine';
+import {
+  GENOA_SIM_U,
+  GENOA_SIM_V,
+  MAIN_SIM_U,
+  MAIN_SIM_V,
+  SPIN_SIM_U,
+  SPIN_SIM_V,
+  STAYSAIL_SIM_U,
+  STAYSAIL_SIM_V,
+  SailPhysicsEngine,
+} from '../engine/sailEngine';
 
 export interface ControlLinesHandle {
   group: THREE.Group;
@@ -44,6 +54,18 @@ interface ObstacleContext {
   mainPos: Float32Array;
   mainHeadY: number;
   mainFootY: number;
+  genoaActive: boolean;
+  genoaPos: Float32Array;
+  genoaHeadY: number;
+  genoaFootY: number;
+  gsActive: boolean;
+  gsPos: Float32Array;
+  gsHeadY: number;
+  gsFootY: number;
+  spinActive: boolean;
+  spinPos: Float32Array;
+  spinHeadY: number;
+  spinFootY: number;
   wires: WireSeg[];
   shroudOuterAtY: (y: number, side: number) => number;
 }
@@ -52,11 +74,16 @@ interface RouteOptions {
   avoidMast?: boolean;
   avoidBoom?: boolean;
   avoidMainsail?: boolean;
+  avoidGenoa?: boolean;
+  avoidGS?: boolean;
+  avoidSpinnaker?: boolean;
   avoidRigging?: boolean;
   avoidForestay?: boolean;
   /** Keep spinnaker sheets & guys strictly OUTSIDE all shrouds (real sailing routing!) */
   outsideShroudsSide?: 1 | -1 | 0;
-  /** Preferred lateral side (+1 stbd / -1 port / 0 auto) when pushing clear of mast/mainsail/boom */
+  /** Wrap wide-eased genoa/GS sheets cleanly around the OUTSIDE-AFT face of the shroud on this side */
+  wrapShroudOutsideSide?: 1 | -1 | 0;
+  /** Preferred lateral side (+1 stbd / -1 port / 0 auto) when pushing clear of mast/sails/boom */
   preferredSide?: 1 | -1 | 0;
   /** Keep forward of forestay (true for kite lines ahead of headstay) */
   keepForwardOfForestay?: boolean;
@@ -173,6 +200,33 @@ function buildObstacleContext(
   const mainHeadY = phys.main.active ? mainPos[headIdx + 1] : gooseneck.y;
   const mainFootY = gooseneck.y;
 
+  const genoaActive = phys.genoa.active && phys.genoa.furlAmount < 0.92;
+  const genoaPos = engine.genoaSim.renderPos;
+  const genoaFootY = genoaActive
+    ? Math.min(genoaPos[1], genoaPos[GENOA_SIM_U * 3 + 1])
+    : BOAT_DIMS.deckY;
+  const genoaHeadY = genoaActive
+    ? genoaPos[engine.genoaSim.nodeIndex(0, GENOA_SIM_V) * 3 + 1]
+    : BOAT_DIMS.deckY;
+
+  const gsActive = phys.staysail.active;
+  const gsPos = engine.staysailSim.renderPos;
+  const gsFootY = gsActive
+    ? Math.min(gsPos[1], gsPos[STAYSAIL_SIM_U * 3 + 1])
+    : BOAT_DIMS.deckY;
+  const gsHeadY = gsActive
+    ? gsPos[engine.staysailSim.nodeIndex(0, STAYSAIL_SIM_V) * 3 + 1]
+    : BOAT_DIMS.deckY;
+
+  const spinActive = phys.spinnaker.active;
+  const spinPos = engine.spinSim.renderPos;
+  const spinFootY = spinActive
+    ? Math.min(spinPos[1], spinPos[SPIN_SIM_U * 3 + 1])
+    : BOAT_DIMS.deckY;
+  const spinHeadY = spinActive
+    ? spinPos[engine.spinSim.nodeIndex(0, SPIN_SIM_V) * 3 + 1]
+    : BOAT_DIMS.deckY;
+
   return {
     rig,
     lee,
@@ -183,9 +237,96 @@ function buildObstacleContext(
     mainPos,
     mainHeadY,
     mainFootY,
+    genoaActive,
+    genoaPos,
+    genoaHeadY,
+    genoaFootY,
+    gsActive,
+    gsPos,
+    gsHeadY,
+    gsFootY,
+    spinActive,
+    spinPos,
+    spinHeadY,
+    spinFootY,
     wires,
     shroudOuterAtY,
   };
+}
+
+function pushOutOfClothSurface(
+  p: THREE.Vector3,
+  pos: Float32Array,
+  segU: number,
+  segV: number,
+  yBot: number,
+  yTop: number,
+  minClear: number,
+  preferredSide: number,
+  defaultSide: number,
+  biasBelowNearFoot: boolean
+): void {
+  if (p.y < yBot - 0.10 || p.y > yTop + 0.10) return;
+  const vFrac = clamp((p.y - yBot) / Math.max(0.2, yTop - yBot), 0, 1);
+  const ivCenter = clamp(Math.round(vFrac * segV), 0, segV);
+  const cols = segU + 1;
+
+  let bestDistSq = Infinity;
+  let bestCx = 0, bestCy = 0, bestCz = 0;
+  let bestSegTx = 0, bestSegTz = 1;
+  const ivMin = Math.max(0, ivCenter - 1);
+  const ivMax = Math.min(segV, ivCenter + 1);
+  for (let iv = ivMin; iv <= ivMax; iv++) {
+    const rowOff = iv * cols;
+    for (let iu = 0; iu < segU; iu++) {
+      const a3 = (rowOff + iu) * 3;
+      const b3 = (rowOff + iu + 1) * 3;
+      const [cx, cy, cz] = closestPointOnSeg(
+        p.x, p.y, p.z,
+        pos[a3], pos[a3 + 1], pos[a3 + 2],
+        pos[b3], pos[b3 + 1], pos[b3 + 2]
+      );
+      const dSq = (p.x - cx) ** 2 + (p.y - cy) ** 2 + (p.z - cz) ** 2;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestCx = cx; bestCy = cy; bestCz = cz;
+        bestSegTx = pos[b3] - pos[a3];
+        bestSegTz = pos[b3 + 2] - pos[a3 + 2];
+      }
+    }
+  }
+
+  if (bestDistSq < minClear * minClear) {
+    const dx = p.x - bestCx, dy = p.y - bestCy, dz = p.z - bestCz;
+    const dist = Math.sqrt(bestDistSq);
+    if (biasBelowNearFoot) {
+      // Mainsail: push cleanly outward along horizontal strip normal on preferred side
+      const sLen = Math.hypot(bestSegTx, bestSegTz) || 1;
+      const pref = preferredSide || defaultSide;
+      let nx = (pref * bestSegTz) / sLen;
+      let nz = (-pref * bestSegTx) / sLen;
+      if (dx * nx + dz * nz < 0 && preferredSide === 0) {
+        nx = -nx;
+        nz = -nz;
+      }
+      p.x = bestCx + nx * minClear;
+      p.z = bestCz + nz * minClear;
+      if (p.y < yBot + 0.08) {
+        p.y = Math.min(p.y, bestCy - 0.04);
+      }
+    } else if (dist > 1e-4) {
+      // Other sails (Genoa, GS, Spinnaker): push radially clear of the 3D cloth surface
+      const sc = minClear / dist;
+      p.x = bestCx + dx * sc;
+      p.y = bestCy + dy * sc;
+      p.z = bestCz + dz * sc;
+    } else {
+      const sLen = Math.hypot(bestSegTx, bestSegTz) || 1;
+      const pref = preferredSide || defaultSide;
+      p.x = bestCx + ((pref * bestSegTz) / sLen) * minClear;
+      p.z = bestCz + ((-pref * bestSegTx) / sLen) * minClear;
+    }
+  }
 }
 
 function projectPointOutOfObstacles(
@@ -252,55 +393,34 @@ function projectPointOutOfObstacles(
     }
   }
 
-  // 4. Live 3D Mainsail Cloth Surface clearance (never slice through the mainsail!)
-  if (opts.avoidMainsail && obs.mainActive && p.y >= obs.mainFootY - 0.08 && p.y <= obs.mainHeadY + 0.08) {
-    const vFrac = clamp((p.y - obs.mainFootY) / Math.max(0.2, obs.mainHeadY - obs.mainFootY), 0, 1);
-    const iv = clamp(Math.round(vFrac * MAIN_SIM_V), 0, MAIN_SIM_V);
-    const cols = MAIN_SIM_U + 1;
-    const mPos = obs.mainPos;
-    const rowOff = iv * cols;
-
-    // Find closest point on this horizontal mainsail strip (u = 0..1)
-    let bestDistSq = Infinity;
-    let bestCx = 0, bestCy = 0, bestCz = 0;
-    let bestSegTx = 0, bestSegTz = 1;
-    for (let iu = 0; iu < MAIN_SIM_U; iu++) {
-      const a3 = (rowOff + iu) * 3;
-      const b3 = (rowOff + iu + 1) * 3;
-      const [cx, cy, cz] = closestPointOnSeg(
-        p.x, p.y, p.z,
-        mPos[a3], mPos[a3 + 1], mPos[a3 + 2],
-        mPos[b3], mPos[b3 + 1], mPos[b3 + 2]
-      );
-      const dSq = (p.x - cx) ** 2 + (p.y - cy) ** 2 + (p.z - cz) ** 2;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
-        bestCx = cx; bestCy = cy; bestCz = cz;
-        bestSegTx = mPos[b3] - mPos[a3];
-        bestSegTz = mPos[b3 + 2] - mPos[a3 + 2];
-      }
-    }
-
-    const mainClear = 0.16;
-    if (bestDistSq < mainClear * mainClear) {
-      const sLen = Math.hypot(bestSegTx, bestSegTz) || 1;
-      // Outward normal on preferred side of mainsail strip
-      const pref = opts.preferredSide || obs.lee;
-      let nx = (pref * bestSegTz) / sLen;
-      let nz = (-pref * bestSegTx) / sLen;
-      // If preferredSide matches leeward side of an eased main, push cleanly outward (leeward/outside)
-      const dx = p.x - bestCx, dz = p.z - bestCz;
-      if (dx * nx + dz * nz < 0 && opts.preferredSide === 0) {
-        nx = -nx;
-        nz = -nz;
-      }
-      p.x = bestCx + nx * mainClear;
-      p.z = bestCz + nz * mainClear;
-      if (p.y < obs.mainFootY + 0.08) {
-        // Near the foot, also bias slightly clear of the boom/foot interface
-        p.y = Math.min(p.y, bestCy - 0.04);
-      }
-    }
+  // 4. Live 3D Sail Cloth Surface clearances (never slice through Mainsail, Genoa, GS Staysail, or Spinnaker!)
+  if (opts.avoidMainsail && obs.mainActive) {
+    pushOutOfClothSurface(
+      p, obs.mainPos, MAIN_SIM_U, MAIN_SIM_V,
+      obs.mainFootY, obs.mainHeadY, 0.16,
+      opts.preferredSide ?? 0, obs.lee, true
+    );
+  }
+  if (opts.avoidGenoa && obs.genoaActive) {
+    pushOutOfClothSurface(
+      p, obs.genoaPos, GENOA_SIM_U, GENOA_SIM_V,
+      obs.genoaFootY, obs.genoaHeadY, 0.14,
+      opts.preferredSide ?? 0, obs.lee, false
+    );
+  }
+  if (opts.avoidGS && obs.gsActive) {
+    pushOutOfClothSurface(
+      p, obs.gsPos, STAYSAIL_SIM_U, STAYSAIL_SIM_V,
+      obs.gsFootY, obs.gsHeadY, 0.14,
+      opts.preferredSide ?? 0, obs.lee, false
+    );
+  }
+  if (opts.avoidSpinnaker && obs.spinActive) {
+    pushOutOfClothSurface(
+      p, obs.spinPos, SPIN_SIM_U, SPIN_SIM_V,
+      obs.spinFootY, obs.spinHeadY, 0.14,
+      opts.preferredSide ?? 0, obs.lee, false
+    );
   }
 
   // 5. Spinnaker Sheet / Guy real-world OUTSIDE-ALL-SHROUDS routing!
@@ -309,7 +429,22 @@ function projectPointOutOfObstacles(
     const shroudZ = BOAT_DIMS.mastBaseZ + BOAT_DIMS.shroudChainplateZOffset;
     if (p.z > BOAT_DIMS.mastBaseZ - 0.55 && p.z < shroudZ + 1.15 && p.y < rig.mastBaseY + rig.mastHeight * 0.96) {
       const outerX = obs.shroudOuterAtY(p.y, s);
-      const minAbsX = Math.abs(outerX) + 0.095;
+      const minAbsX = Math.abs(outerX) + 0.10;
+      if (p.x * s < minAbsX) {
+        p.x = s * minAbsX;
+      }
+    }
+  }
+
+  // 5b. Wide-eased Genoa/GS sheets wrapping cleanly around the OUTSIDE-AFT face of the shroud
+  //     (when clew is blown far outboard/forward of the chainplate, the sheet wraps outside the shroud
+  //      before turning inboard to the jib car — never slicing diagonally across the shroud wire!)
+  if (opts.wrapShroudOutsideSide) {
+    const s = opts.wrapShroudOutsideSide;
+    const shroudZ = BOAT_DIMS.mastBaseZ + BOAT_DIMS.shroudChainplateZOffset;
+    if (p.z > shroudZ - 0.65 && p.z < shroudZ + 0.14 && p.y < rig.mastBaseY + rig.mastHeight * 0.92) {
+      const outerX = obs.shroudOuterAtY(p.y, s);
+      const minAbsX = Math.abs(outerX) + 0.11;
       if (p.x * s < minAbsX) {
         p.x = s * minAbsX;
       }
@@ -328,15 +463,22 @@ function projectPointOutOfObstacles(
       );
       const dx = p.x - cx, dy = p.y - cy, dz = p.z - cz;
       const dist = Math.hypot(dx, dy, dz);
-      const minR = wire.radius + 0.038;
+      const minR = wire.kind === 'shroud' ? wire.radius + 0.068 : wire.radius + 0.042;
       if (dist < minR) {
         if (wire.kind === 'forestay' && opts.keepForwardOfForestay) {
           // Keep spinnaker lines strictly FORWARD/OUTBOARD of the forestay (never cutting behind it!)
           const sidePush = opts.preferredSide || (p.x >= 0 ? 1 : -1);
           p.z = Math.min(p.z, cz - minR * 0.85);
           if (Math.abs(p.x - cx) < minR * 0.6) p.x = cx + sidePush * minR * 0.7;
-        } else if (wire.kind === 'shroud' && opts.outsideShroudsSide && opts.outsideShroudsSide === wire.side) {
+        } else if (
+          wire.kind === 'shroud' &&
+          ((opts.outsideShroudsSide && opts.outsideShroudsSide === wire.side) ||
+            (opts.wrapShroudOutsideSide && opts.wrapShroudOutsideSide === wire.side))
+        ) {
           p.x = wire.side * Math.max(Math.abs(p.x), Math.abs(cx) + minR);
+          if (opts.wrapShroudOutsideSide === wire.side) {
+            p.z = Math.max(p.z, cz + 0.04);
+          }
         } else if (dist > 1e-4) {
           const sc = minR / dist;
           p.x = cx + dx * sc;
@@ -353,7 +495,7 @@ function projectPointOutOfObstacles(
 
 /**
  * Route a subdivided 3D rope span from `a` to `b` with optional catenary sag,
- * wrapping smoothly and tautly around the mast, boom, live mainsail, shrouds, spreaders, and forestay!
+ * wrapping smoothly and tautly around the mast, boom, live sails, shrouds, spreaders, and forestay!
  */
 function routeClearSpan(
   a: [number, number, number],
@@ -377,28 +519,34 @@ function routeClearSpan(
   }
 
   // Iterative collision projection + elastic string tension fairing so ropes wrap smoothly around obstacles
-  const mid = new THREE.Vector3();
-  for (let iter = 0; iter < 8; iter++) {
+  const probe = new THREE.Vector3();
+  const delta = new THREE.Vector3();
+  for (let iter = 0; iter < 10; iter++) {
     for (let i = 1; i < numSamples - 1; i++) {
       projectPointOutOfObstacles(pts[i], obs, opts);
     }
-    // Check segment midpoints too so no chord slices across a thin wire or boom!
+    // Check sub-segment points (25%, 50%, 75%) so NO chord can ever slice across a thin wire, spar, or cloth!
     for (let i = 0; i < numSamples - 1; i++) {
-      mid.addVectors(pts[i], pts[i + 1]).multiplyScalar(0.5);
-      const ox = mid.x, oy = mid.y, oz = mid.z;
-      projectPointOutOfObstacles(mid, obs, opts);
-      const dx = mid.x - ox, dy = mid.y - oy, dz = mid.z - oz;
-      if (dx * dx + dy * dy + dz * dz > 1e-6) {
-        if (i > 0) pts[i].addScaledVector(new THREE.Vector3(dx, dy, dz), 0.65);
-        if (i + 1 < numSamples - 1) pts[i + 1].addScaledVector(new THREE.Vector3(dx, dy, dz), 0.65);
+      for (const f of [0.25, 0.5, 0.75]) {
+        probe.lerpVectors(pts[i], pts[i + 1], f);
+        const ox = probe.x, oy = probe.y, oz = probe.z;
+        projectPointOutOfObstacles(probe, obs, opts);
+        const dx = probe.x - ox, dy = probe.y - oy, dz = probe.z - oz;
+        if (dx * dx + dy * dy + dz * dz > 1e-6) {
+          delta.set(dx, dy, dz);
+          const w0 = 1 - f;
+          const w1 = f;
+          if (i > 0) pts[i].addScaledVector(delta, 0.75 * w0 + 0.25);
+          if (i + 1 < numSamples - 1) pts[i + 1].addScaledVector(delta, 0.75 * w1 + 0.25);
+        }
       }
     }
-    // Elastic string tension (keep taut except on final pass!)
-    if (iter < 6) {
+    // Elastic string tension (keep taut except on final 2 passes!)
+    if (iter < 7) {
       for (let i = 1; i < numSamples - 1; i++) {
-        pts[i].x = lerp(pts[i].x, (pts[i - 1].x + pts[i + 1].x) * 0.5, 0.36);
-        pts[i].y = lerp(pts[i].y, (pts[i - 1].y + pts[i + 1].y) * 0.5, 0.36);
-        pts[i].z = lerp(pts[i].z, (pts[i - 1].z + pts[i + 1].z) * 0.5, 0.36);
+        pts[i].x = lerp(pts[i].x, (pts[i - 1].x + pts[i + 1].x) * 0.5, 0.34);
+        pts[i].y = lerp(pts[i].y, (pts[i - 1].y + pts[i + 1].y) * 0.5, 0.34);
+        pts[i].z = lerp(pts[i].z, (pts[i - 1].z + pts[i + 1].z) * 0.5, 0.34);
       }
     }
   }
@@ -754,20 +902,26 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     const jibTack = getForestayPoint(rig, 0.0, lee);
     const jibCunnPt = getForestayPoint(rig, 0.07, lee);
 
-    // Genoa sheet attaches directly to REAL simulated cloth clew & routes strictly clear of mast, boom, mainsail, and shrouds!
+    // Genoa sheet attaches directly to REAL simulated cloth clew & routes strictly clear of mast, boom, mainsail, GS, and shrouds!
     const liveGenoaClew = phys.genoa.furlAmount < 0.95 ? engine.telemetry.genoaClew : phys.genoa.clewLocal;
     if (genoaOn) {
+      const shroudZ = BOAT_DIMS.mastBaseZ + BOAT_DIMS.shroudChainplateZOffset;
+      const jibClewOutboard =
+        liveGenoaClew[0] * gSide > BOAT_DIMS.shroudChainplateX - 0.15 && liveGenoaClew[2] < shroudZ + 0.08;
+      const jibWrapSide: 1 | -1 | 0 = jibClewOutboard ? gSide : 0;
       const jibFreeSpan = routeClearSpan(
         liveGenoaClew,
         phys.genoa.leadPointLocal,
-        12,
+        14,
         0,
         {
           avoidMast: true,
           avoidBoom: true,
           avoidMainsail: true,
+          avoidGS: true,
           avoidRigging: true,
           avoidForestay: true,
+          wrapShroudOutsideSide: jibWrapSide,
           preferredSide: gSide,
           deckClearance: BOAT_DIMS.deckY + 0.05,
         },
@@ -778,7 +932,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
         phys.genoa.carLocal,
         3,
         0,
-        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidRigging: true, preferredSide: gSide },
+        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidGS: true, avoidRigging: true, preferredSide: gSide },
         obs
       );
       const jibToWinch = routeClearSpan(
@@ -786,7 +940,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
         winchPos,
         3,
         0,
-        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidRigging: true, preferredSide: gSide },
+        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidGS: true, avoidRigging: true, preferredSide: gSide },
         obs
       );
       emit('jibSheet', true, [...jibFreeSpan, jibTail[1], jibTail[2], jibToWinch[1], jibToWinch[2]]);
@@ -833,7 +987,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
         phys.genoa.leadPointLocal,
         6,
         0,
-        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidRigging: true, preferredSide: gSide },
+        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidGS: true, avoidRigging: true, preferredSide: gSide },
         obs
       );
       inhSpan.push([gSide * BOAT_DIMS.inhaulerX, BOAT_DIMS.inhaulerY - 0.04, BOAT_DIMS.inhaulerZ + 0.5]);
@@ -849,7 +1003,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
         phys.genoa.leadPointLocal,
         6,
         0,
-        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidRigging: true, preferredSide: gSide },
+        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidGS: true, avoidRigging: true, preferredSide: gSide },
         obs
       );
       outhSpan.push([gSide * BOAT_DIMS.outhaulerX, BOAT_DIMS.outhaulerY, BOAT_DIMS.outhaulerZ + 0.6]);
@@ -895,6 +1049,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
           avoidMast: true,
           avoidBoom: true,
           avoidMainsail: true,
+          avoidGS: true,
           avoidRigging: true,
           avoidForestay: true,
           outsideShroudsSide: lee,
@@ -909,7 +1064,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
         spinSternLee,
         4,
         0,
-        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidRigging: true, outsideShroudsSide: lee, preferredSide: lee },
+        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidGS: true, avoidRigging: true, outsideShroudsSide: lee, preferredSide: lee },
         obs
       );
       emit('spinSheet', true, [...sheetFree, sheetAft[1], sheetAft[2], spinSternLee, spinWinchLee]);
@@ -917,7 +1072,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
       emit('spinSheet', false, []);
     }
 
-    // Spinnaker Guy: runs strictly OUTSIDE all windward shrouds, boom, mainsail, and clear of forestay!
+    // Spinnaker Guy: runs strictly OUTSIDE all windward shrouds, boom, mainsail, GS, and clear of forestay!
     const guyAttachPt = rig.poleDetached ? liveSpinTack : rig.poleTipLocal;
     if (spinOn && isPoleSpin) {
       const guyFree = routeClearSpan(
@@ -929,6 +1084,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
           avoidMast: true,
           avoidBoom: true,
           avoidMainsail: true,
+          avoidGS: true,
           avoidRigging: true,
           avoidForestay: true,
           outsideShroudsSide: wind,
@@ -943,7 +1099,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
         spinSternWind,
         4,
         0,
-        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidRigging: true, outsideShroudsSide: wind, preferredSide: wind },
+        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidGS: true, avoidRigging: true, outsideShroudsSide: wind, preferredSide: wind },
         obs
       );
       emit('spinGuy', true, [...guyFree, guyAft[1], guyAft[2], spinSternWind, spinWinchWind]);
@@ -951,7 +1107,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
       emit('spinGuy', false, []);
     }
 
-    // Spinnaker Tack Line: foredeck block -> bowsprit/pole tip -> live tack, strictly clear of forestay & rigging!
+    // Spinnaker Tack Line: foredeck block -> bowsprit/pole tip -> live tack, strictly clear of forestay, GS & rigging!
     const tackLineMid =
       phys.spinnaker.type === 'asym_pole'
         ? rig.poleDetached
@@ -966,7 +1122,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
         tackLineMid,
         8,
         0,
-        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidRigging: true, avoidForestay: true, preferredSide: 1, keepForwardOfForestay: false },
+        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidGS: true, avoidRigging: true, avoidForestay: true, preferredSide: 1, keepForwardOfForestay: false },
         obs
       );
       const tackSpan2 = routeClearSpan(
@@ -974,7 +1130,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
         liveSpinTack,
         7,
         0,
-        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidRigging: true, avoidForestay: true, preferredSide: wind, keepForwardOfForestay: true },
+        { avoidMast: true, avoidBoom: true, avoidMainsail: true, avoidGS: true, avoidRigging: true, avoidForestay: true, preferredSide: wind, keepForwardOfForestay: true },
         obs
       );
       emit('spinTackLine', true, [...tackSpan1, ...tackSpan2.slice(1)]);
@@ -1046,7 +1202,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
       emit('spinTwingGuy', false, []);
     }
 
-    // Pole Topping Lift: exits mast front, runs cleanly clear of mast, shrouds, spreaders, forestay & mainsail to pole!
+    // Pole Topping Lift: exits mast front, runs cleanly clear of mast, shrouds, spreaders, forestay, GS & mainsail to pole!
     if (spinOn && isPoleSpin) {
       const topLiftExit = getMastPoint(rig, BOAT_DIMS.toppingLiftMastT);
       const liftSpan = routeClearSpan(
@@ -1058,6 +1214,7 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
           avoidMast: true,
           avoidBoom: true,
           avoidMainsail: true,
+          avoidGS: true,
           avoidRigging: true,
           avoidForestay: true,
           preferredSide: wind,
@@ -1086,17 +1243,24 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
     const liveGsHead = engine.telemetry.staysailHead;
 
     if (gsOn) {
+      const shroudZ = BOAT_DIMS.mastBaseZ + BOAT_DIMS.shroudChainplateZOffset;
+      const gsClewOutboard =
+        liveGsClew[0] * gsSide > BOAT_DIMS.shroudChainplateX - 0.15 && liveGsClew[2] < shroudZ + 0.08;
+      const gsWrapSide: 1 | -1 | 0 = gsClewOutboard ? gsSide : 0;
       const gsFree = routeClearSpan(
         liveGsClew,
         phys.staysail.leadPointLocal,
-        13,
+        14,
         0,
         {
           avoidMast: true,
           avoidBoom: true,
           avoidMainsail: true,
+          avoidGenoa: true,
+          avoidSpinnaker: true,
           avoidRigging: true,
           avoidForestay: true,
+          wrapShroudOutsideSide: gsWrapSide,
           preferredSide: gsSide,
           deckClearance: BOAT_DIMS.deckY + 0.05,
         },

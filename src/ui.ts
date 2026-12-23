@@ -285,7 +285,18 @@ export function initUI(
       state.foresail,
       state.bowsprit,
       Math.abs(state.signedTwaDeg),
-      state.twsKnots
+      state.twsKnots,
+      {
+        mainUp: state.mainUp,
+        mainReef: state.mainReef,
+        staysailUp: state.staysailUp,
+        wingOnWing: state.wingOnWing,
+        jibCut: state.jibCut,
+        asymCut: state.asymCut,
+        symCut: state.symCut,
+        furlAmount: state.genoa.furlAmount,
+        snufferSock: state.spinnaker.useSnufferSock ? state.spinnaker.snufferSock : 0,
+      }
     );
     const keepSock = state.spinnaker.useSnufferSock;
     const keepSockVal = keepSock ? state.spinnaker.snufferSock : 0;
@@ -366,6 +377,29 @@ export function initUI(
   btnGsToggle.addEventListener('click', () => {
     if (state.foresail === 'none') return;
     state.staysailUp = !state.staysailUp;
+    if (state.staysailUp) {
+      // Freshly hoisted GS comes up trimmed cleanly to the live apparent wind!
+      const ideal = computeIdealTrim(
+        state.rigType,
+        state.foresail,
+        state.bowsprit,
+        Math.abs(state.signedTwaDeg),
+        state.twsKnots,
+        {
+          mainUp: state.mainUp,
+          mainReef: state.mainReef,
+          staysailUp: true,
+          wingOnWing: state.wingOnWing,
+          jibCut: state.jibCut,
+          asymCut: state.asymCut,
+          symCut: state.symCut,
+        }
+      );
+      state.staysail = { ...ideal.staysail };
+      if (state.autoTrim) {
+        state.main = { ...ideal.main };
+      }
+    }
     rebuildControls();
     actions.onStateChanged();
   });

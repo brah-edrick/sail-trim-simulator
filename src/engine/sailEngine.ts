@@ -1106,7 +1106,7 @@ export class SailPhysicsEngine {
       sp.clewLocal[2] - sheetLead[2]
     );
     const extraEaseSlack = clamp((0.28 - state.spinnaker.spinSheet) / 0.28, 0, 1) * 0.28;
-    const tightStrapScale = 1.0 + extraEaseSlack - clamp((state.spinnaker.spinSheet - 0.55) / 0.45, 0, 1) * 0.16;
+    const tightStrapScale = 1.0 + extraEaseSlack - clamp((state.spinnaker.spinSheet - 0.64) / 0.36, 0, 1) * 0.20;
     const gybeSlackBonus = isAsymGybe
       ? Math.sin(Math.PI * state.maneuver.progress) * 5.2
       : isSymDipGybe
@@ -1175,10 +1175,11 @@ export class SailPhysicsEngine {
         yOnly: true,
       });
     } else {
-      // Only engage rigid strap pin when the kite actually has positive fill/pressure; when collapsed,
-      // release strap to the unilateral rope tether so the clew can drop, slacken, whip, and snap taut!
+      // Only engage rigid strap pin when strapped in for tight reaching (>= 0.78) with positive fill/pressure;
+      // across broad reaching & running trims (0.35..0.78) the unilateral rope tether lets the filled kite
+      // naturally lift the clew skyward unless pulled down by the Sheet Twing!
       const fillStrapGate = clamp((this.spinSim.totals.cavityPressure - 0.12) / 0.34, 0, 1);
-      const sheetStrap = clamp((state.spinnaker.spinSheet - 0.68) * 2.4, 0, 0.85) * dipReattachRamp * fillStrapGate;
+      const sheetStrap = clamp((state.spinnaker.spinSheet - 0.78) * 3.8, 0, 0.85) * dipReattachRamp * fillStrapGate;
       if (sheetStrap > 0.04) {
         pins.push({
           nodeIndex: clewIdx,

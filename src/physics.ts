@@ -8,9 +8,11 @@ import {
 import {
   ASYM_CUTS,
   AppState,
+  AsymCutId,
   ForesailType,
   GenoaAeroState,
   JIB_CUTS,
+  JibCutId,
   KiteCutSpec,
   MainAeroState,
   MainReefLevel,
@@ -21,6 +23,7 @@ import {
   SailDiagnostic,
   SpinnakerAeroState,
   StaysailAeroState,
+  SymCutId,
   getSailCapabilities,
 } from './types';
 
@@ -393,9 +396,86 @@ export function getStaysailStayPoint(
   ];
 }
 
+export interface IdealTrimOptions {
+  mainUp?: boolean;
+  mainReef?: MainReefLevel;
+  staysailUp?: boolean;
+  wingOnWing?: boolean;
+  jibCut?: JibCutId;
+  asymCut?: AsymCutId;
+  symCut?: SymCutId;
+  furlAmount?: number;
+  snufferSock?: number;
+}
+
+/**
+ * Predicts steady sailed boat speed (knots) for a given rig, sail plan, reef/cut/GS config,
+ * TWA, and TWS so BOTH `computeIdealTrim` and `solvePhysics`'s preliminary apparent-wind pass
+ * agree closely with the final solved speed & AWA (eliminating 12–16° AWA drift on fast reaches!).
+ */
+function estimateSailedSpeedKnots(
+  caps: ReturnType<typeof getSailCapabilities>,
+  rigType: RigType,
+  bowsprit: boolean,
+  wingOnWingActive: boolean,
+  absTwaDeg: number,
+  tws: number,
+  opts: IdealTrimOptions = {}
+): number {
+  const polarBase = computePolarBase(caps, rigType, bowsprit, wingOnWingActive, absTwaDeg, tws);
+  const inIronsFactor = smoothstep(14, 34, absTwaDeg);
+
+  const reefCutV = getMainReefCutV(opts.mainReef ?? 0);
+  const fullFoot = getFullMainChord(rigType, 0);
+  const reefFoot = getFullMainChord(rigType, reefCutV);
+  const mainAreaMult = caps.hasMain ? (1 - reefCutV) * clamp(reefFoot / fullFoot, 0.48, 1.0) : 0;
+
+  const jibSpec = JIB_CUTS[opts.jibCut ?? 'J2'];
+  const furlScale = 1 - clamp(opts.furlAmount ?? 0, 0, 1) * 0.94;
+  const genoaAreaMult = caps.hasGenoa ? Math.pow(furlScale, 1.15) * jibSpec.areaScale : 0;
+
+  const spinSpec =
+    caps.spinnaker === 'sym'
+      ? SYM_CUTS[opts.symCut ?? 'S2']
+      : ASYM_CUTS[opts.asymCut ?? 'A2'];
+  const spinOpenFrac = caps.spinnaker !== 'none' ? clamp(1 - (opts.snufferSock ?? 0), 0, 1) : 0;
+  const spinAreaMult = caps.spinnaker !== 'none' ? spinOpenFrac * spinSpec.areaScale : 0;
+
+  const staysailActive = Boolean(opts.staysailUp) && (caps.hasGenoa || caps.spinnaker !== 'none');
+  const gsAreaMult = staysailActive ? 0.34 : 0;
+
+  // Quick AWS check for GS viability threshold (~7.5 kt)
+  const roughAws = computeApparentWind(tws, degToRad(absTwaDeg), polarBase * inIronsFactor).aws;
+  const totalCanvasFactor = clamp(
+    mainAreaMult * 0.58 +
+      genoaAreaMult * 0.48 +
+      spinAreaMult * 0.65 +
+      (roughAws >= 7.5 ? gsAreaMult * 0.32 : 0),
+    0.05,
+    1.28
+  );
+  const gsWindViable = clamp((roughAws - 7.2) / 3.2, 0, 1);
+  const gsSpeedBoost = staysailActive
+    ? absTwaDeg >= 52 && absTwaDeg <= 142
+      ? lerp(0.965, 1 + 0.068 * 0.94, gsWindViable)
+      : 0.96
+    : 1.0;
+  const heavyAirReefBonus =
+    tws > 20 ? clamp(1 + (tws - 20) * 0.025 * ((opts.mainReef ?? 0) > 0 ? 1 : -0.4), 0.85, 1.15) : 1;
+
+  // Assume well-trimmed sails (~0.94 efficiency) for speed prediction
+  const estEff = 0.94;
+  const speedEffMultiplier =
+    (0.42 + 0.58 * estEff) *
+    clamp(0.45 + 0.55 * totalCanvasFactor, 0.15, 1.14) *
+    heavyAirReefBonus *
+    gsSpeedBoost;
+  return Math.max(0.2, polarBase * inIronsFactor * speedEffMultiplier);
+}
+
 /**
  * Generate ideal baseline trim settings for a given rig, sail combo, unsigned TWA, and TWS.
- * Computes the TRUE Apparent Wind Angle (AWA) & Speed (AWS) from the polar first,
+ * Computes the TRUE Apparent Wind Angle (AWA) & Speed (AWS) from the full sail-plan polar first,
  * so every sail (Main, Genoa, Spinnaker, GS) is trimmed accurately to the real apparent wind!
  */
 export function computeIdealTrim(
@@ -403,16 +483,18 @@ export function computeIdealTrim(
   foresail: ForesailType,
   bowsprit: boolean,
   absTwaDeg: number,
-  twsKnots: number
+  twsKnots: number,
+  opts: IdealTrimOptions = {}
 ): {
   main: AppState['main'];
   genoa: AppState['genoa'];
   spinnaker: AppState['spinnaker'];
   staysail: AppState['staysail'];
 } {
-  // 1. Estimate true Apparent Wind (AWA & AWS) for this exact rig & sail combo!
+  // 1. Estimate true Apparent Wind (AWA & AWS) for this exact rig, sail combo, cut & GS!
+  const hasMain = opts.mainUp ?? true;
   const caps = {
-    hasMain: true,
+    hasMain,
     hasGenoa: foresail === 'genoa',
     spinnaker: (foresail === 'asym' || foresail === 'sym' || foresail === 'asym_pole' ? foresail : 'none') as
       | 'none'
@@ -425,8 +507,9 @@ export function computeIdealTrim(
     maxTwaDeg: 178,
     validPointsOfSail: [],
   };
-  const polarEst = computePolarBase(caps, rigType, bowsprit, false, absTwaDeg, twsKnots);
-  const awEst = computeApparentWind(twsKnots, degToRad(absTwaDeg), polarEst * 0.90);
+  const wingOnWingActive = Boolean(opts.wingOnWing) && hasMain && caps.hasGenoa && absTwaDeg >= 140;
+  const estSpeed = estimateSailedSpeedKnots(caps, rigType, bowsprit, wingOnWingActive, absTwaDeg, twsKnots, opts);
+  const awEst = computeApparentWind(twsKnots, degToRad(absTwaDeg), estSpeed);
   const absAwaDeg = awEst.absAwaDeg;
   const awsKnots = awEst.aws;
 
@@ -434,25 +517,12 @@ export function computeIdealTrim(
   const awaUpwind = clamp(1 - (absAwaDeg - 28) / 96, 0, 1);
   const reaching = clamp(1 - Math.abs(absAwaDeg - 72) / 48, 0, 1);
 
-  // 2. Mainsail: Trim boom directly to Apparent Wind Angle so aoaMid hits the sweet spot (~18..26 deg)!
-  const estMaxBoomDeg = 64;
+  // 2. Mainsail: Trim boom directly to REAL mid-sail Apparent Wind Angle (accounting for vertical MABL wind shear
+  //    which pulls mid-height AWA ~3° forward of 10m reference AWA!), keeping local AoA centered in the
+  //    laminar attached window (~16–23°) with zero unintended luffing or stalling!
+  const estMaxBoomDeg = 65.8;
   const isMainDrag = absAwaDeg > 116;
-  const idealMainAoa = isMainDrag ? 70 : lerp(18, 25, clamp((absAwaDeg - 28) / 78, 0, 1));
-  const estMainTwist = lerp(10, 14, clamp((absAwaDeg - 30) / 85, 0, 1));
-  const targetBoomDeg = isMainDrag
-    ? estMaxBoomDeg - 1.5
-    : clamp(absAwaDeg - idealMainAoa - estMainTwist * 0.45, 5.5, estMaxBoomDeg - 2.0);
-
-  const traveler =
-    absAwaDeg < 38
-      ? lerp(0.45, 0.0, windFactor)
-      : absAwaDeg < 58
-        ? lerp(-0.15, -0.75, (absAwaDeg - 38) / 20)
-        : -0.95;
-
-  // Invert solveMainsail boom formula: boomMag = lerp(maxBoom, 1.5, mainSheet) - traveler*11.5*(0.35+0.65*mainSheet)
-  const kA = estMaxBoomDeg - 1.5 + traveler * 11.5 * 0.65;
-  const mainSheet = clamp((estMaxBoomDeg - traveler * 11.5 * 0.35 - targetBoomDeg) / Math.max(10, kA), 0.04, 0.92);
+  const idealMainAoa = isMainDrag ? 70 : lerp(19.0, 24.5, clamp((absAwaDeg - 28) / 72, 0, 1));
 
   const mainCunningham = clamp(windFactor * 0.62 * (0.35 + 0.65 * awaUpwind), 0.04, 0.85);
   const mainHalyard = clamp(0.76 + windFactor * 0.20, 0.74, 0.96);
@@ -475,6 +545,35 @@ export function computeIdealTrim(
     0.90
   );
   const mastRake = rigType === 'fractional' ? 0.15 : 0.06;
+
+  const traveler =
+    absAwaDeg < 38
+      ? lerp(0.45, 0.0, windFactor)
+      : absAwaDeg < 58
+        ? lerp(-0.15, -0.75, (absAwaDeg - 38) / 20)
+        : -0.95;
+
+  // 2-step exact inversion against solveMainsail's real boomAngle + twistDeg formulas
+  const backstayTwistBonus = rigType === 'fractional' ? 5.5 : 1.5;
+  const kA = estMaxBoomDeg - 1.5 + traveler * 11.5 * 0.65;
+  let mainSheet = 0.5;
+  for (let pass = 0; pass < 2; pass++) {
+    const estBoom = clamp(
+      lerp(estMaxBoomDeg, 1.5, mainSheet) - traveler * 11.5 * (0.35 + 0.65 * mainSheet),
+      -4.0,
+      estMaxBoomDeg
+    );
+    const estLeechPull = clamp(mainSheet * (1 - clamp((estBoom - 18) / 55, 0, 0.72)) + boomVang * 0.82, 0, 1.1);
+    const estMainTwist = clamp(
+      4.5 + (1 - clamp(estLeechPull, 0, 1)) * 28 + mainCunningham * 4.5 + backstay * backstayTwistBonus - boomVang * 5.0,
+      3,
+      38
+    );
+    const targetBoomDeg = isMainDrag
+      ? estMaxBoomDeg - 1.5
+      : clamp(absAwaDeg - idealMainAoa - estMainTwist * 0.48, 5.5, estMaxBoomDeg - 2.0);
+    mainSheet = clamp((estMaxBoomDeg - traveler * 11.5 * 0.35 - targetBoomDeg) / Math.max(10, kA), 0.04, 0.92);
+  }
 
   // 3. Genoa: Trim sheeting angle directly to Apparent Wind Angle!
   const useInhauler = absAwaDeg <= 38;
@@ -519,7 +618,7 @@ export function computeIdealTrim(
         : 0.5;
   const spinSheet =
     foresail === 'sym'
-      ? clamp(lerp(0.86, 0.47, Math.pow(spinAwaNorm, 0.88)), 0.43, 0.88)
+      ? clamp(lerp(0.85, 0.43, Math.pow(spinAwaNorm, 0.84)), 0.40, 0.86)
       : foresail === 'asym_pole'
         ? clamp(lerp(0.88, 0.40, Math.pow(spinAwaNorm, 0.85)), 0.34, 0.89)
         : clamp(lerp(0.86, 0.40, Math.pow(spinAwaNorm, 0.88)), 0.34, 0.88);
@@ -535,21 +634,24 @@ export function computeIdealTrim(
         ? clamp(lerp(0.38, 0.68, spinTwaNorm) + windFactor * 0.12, 0.26, 0.84)
         : clamp(lerp(0.24, 0.66, spinTwaNorm) + windFactor * 0.14, 0.14, 0.84);
   const spinTwingGuy = clamp(0.62 + spinTwaNorm * 0.30, 0.52, 0.95);
-  const poleToppingLift = clamp(lerp(0.38, 0.58, spinTwaNorm), 0.32, 0.70);
-  const poleCar = clamp(lerp(0.36, 0.58, spinTwaNorm), 0.30, 0.70);
+  const poleToppingLift = clamp(lerp(0.40, 0.64, spinTwaNorm), 0.34, 0.72);
+  const poleCar = clamp(lerp(0.38, 0.64, spinTwaNorm), 0.32, 0.72);
 
-  // 5. Genoa Staysail (GS): Trim strictly to Apparent Wind Angle so it stays attached & parallel in the slot!
+  // 5. Genoa Staysail (GS): Exact closed-form inversion of solveStaysail's footAngle(s) + 0.5*twistDeg(s)
+  //    against REAL apparent wind angle so GS stays attached & parallel in the slot without luffing or backwinding!
   const gsLead = clamp(lerp(0.48, 0.36, windFactor), 0.30, 0.54);
-  const idealGsAoa = lerp(16, 20, clamp((absAwaDeg - 35) / 60, 0, 1));
-  const estGsTwist = 10 + (0.5 - gsLead) * 12;
-  const targetGsDeg = clamp(absAwaDeg - idealGsAoa - estGsTwist * 0.45, 11, 58);
+  const idealGsAoa = lerp(18.5, 22.5, clamp((absAwaDeg - 35) / 60, 0, 1));
+  const targetGsMidChord = clamp(absAwaDeg - idealGsAoa, 14, 62);
   const estGsLeadZ = lerp(2.25, 0.85, gsLead);
   const estGsMinDeg = clamp(
     radToDeg(Math.atan2(BOAT_DIMS.jibTrackX + 0.24, Math.max(0.5, estGsLeadZ - -3.45))),
     8,
     28
   );
-  const gsSheet = clamp((64 - targetGsDeg) / Math.max(10, 64 - estGsMinDeg), 0.12, 0.92);
+  // solveStaysail: midChord(s) = (64 - (64 - estGsMinDeg)*s) + 0.5*(22 - 16*s + (0.5 - gsLead)*14)
+  const gsMidAtZero = 64 + 11 + (0.5 - gsLead) * 7;
+  const gsMidSlope = 64 - estGsMinDeg + 8;
+  const gsSheet = clamp((gsMidAtZero - targetGsMidChord) / Math.max(12, gsMidSlope), 0.12, 0.92);
 
   return {
     main: {
@@ -685,7 +787,17 @@ export function solvePhysics(state: AppState, timeSec: number): PhysicsOutput {
   const tws = varWind.effectiveTwsKnots;
   const polarBase = computePolarBase(caps, state.rigType, state.bowsprit, wingOnWingActive, absTwaDeg, tws);
   const inIronsFactor = smoothstep(14, 34, absTwaDeg);
-  const prelimSpeed = polarBase * inIronsFactor * 0.92;
+  const prelimSpeed = estimateSailedSpeedKnots(caps, state.rigType, state.bowsprit, wingOnWingActive, absTwaDeg, tws, {
+    mainUp: state.mainUp,
+    mainReef: state.mainReef,
+    staysailUp: state.staysailUp,
+    wingOnWing: wingOnWingActive,
+    jibCut: state.jibCut,
+    asymCut: state.asymCut,
+    symCut: state.symCut,
+    furlAmount: state.genoa.furlAmount,
+    snufferSock: state.spinnaker.useSnufferSock ? state.spinnaker.snufferSock : 0,
+  });
   const awPrelim = computeApparentWind(tws, signedTwaRad, prelimSpeed);
 
   // 2. Rig Geometry — Distinct Fractional vs Masthead physics!
@@ -2290,7 +2402,18 @@ export function stepAutoTrim(
     state.foresail,
     state.bowsprit,
     clamp(absTwaDeg, 25, 178),
-    clamp(twsKnots, 5, 30)
+    clamp(twsKnots, 5, 30),
+    {
+      mainUp: state.mainUp,
+      mainReef: state.mainReef,
+      staysailUp: state.staysailUp,
+      wingOnWing: state.wingOnWing,
+      jibCut: state.jibCut,
+      asymCut: state.asymCut,
+      symCut: state.symCut,
+      furlAmount: state.genoa.furlAmount,
+      snufferSock: state.spinnaker.useSnufferSock ? state.spinnaker.snufferSock : 0,
+    }
   );
   const a = clamp(1 - Math.exp(-dt * 4.2), 0.04, 0.65);
 
