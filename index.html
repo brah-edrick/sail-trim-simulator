@@ -47,6 +47,18 @@
         <span class="pill-expand-icon" aria-hidden="true">▾</span>
       </button>
 
+      <!-- Mobile Top-Right Portfolio Link (hidden on desktop where HUD header links directly) -->
+      <a
+        id="mobile-portfolio-pill"
+        class="mobile-portfolio-pill glass-panel"
+        href="https://brah.work"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Visit brah.work"
+      >
+        brah.work <span aria-hidden="true">↗</span>
+      </a>
+
       <!-- Desktop Floating Reopen Button (shown when Control Panel is dismissed on desktop) -->
       <button
         id="btn-open-controls"
@@ -64,7 +76,18 @@
         <div class="hud-header">
           <div class="brand">
             <span class="brand-dot"></span>
-            <h1>Sail Control Studio</h1>
+            <div class="brand-text">
+              <h1>Sail Control Studio</h1>
+              <a
+                class="brand-link"
+                href="https://brah.work"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Back to brah.work portfolio"
+              >
+                brah.work <span aria-hidden="true">↗</span>
+              </a>
+            </div>
           </div>
           <div class="hud-header-right">
             <span id="tack-badge" class="badge badge-starboard">STBD TACK</span>
@@ -189,8 +212,8 @@
           <button class="chip-btn toggle active" data-toggle="compass">Wind Ring</button>
           <button class="chip-btn toggle" data-toggle="darkMode">Dark Mode</button>
         </div>
-        <div class="toolbar-divider"></div>
-        <div class="toolbar-group">
+        <div id="dev-toolbar-divider" class="toolbar-divider hidden"></div>
+        <div id="dev-toolbar-group" class="toolbar-group hidden">
           <span class="toolbar-label">DEV</span>
           <button id="btn-dev-export" class="chip-btn dev-btn" title="Export or load settings &amp; live telemetry JSON for debugging">
             Export JSON
