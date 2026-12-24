@@ -50,6 +50,7 @@ export function initUI(
   const hudBottomEl = document.getElementById('hud-bottom')!;
   const controlPanelEl = document.getElementById('control-panel')!;
   const mobileHudPill = document.getElementById('mobile-hud-pill') as HTMLButtonElement;
+  const mobilePortfolioPill = document.getElementById('mobile-portfolio-pill') as HTMLAnchorElement;
   const pillTackDot = document.getElementById('pill-tack-dot')!;
   const pillTwa = document.getElementById('pill-twa')!;
   const pillBsp = document.getElementById('pill-bsp')!;
@@ -112,7 +113,16 @@ export function initUI(
   const camBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-cam]'));
   const toggleBtns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-toggle]'));
 
+  const devToolbarDivider = document.getElementById('dev-toolbar-divider')!;
+  const devToolbarGroup = document.getElementById('dev-toolbar-group')!;
   const btnDevExport = document.getElementById('btn-dev-export') as HTMLButtonElement;
+
+  // Only reveal Dev JSON export/import tool when enabled via URL query parameter (?dev, ?dev=1, ?dev=true)
+  const urlParams = new URLSearchParams(window.location.search);
+  const devParam = urlParams.get('dev');
+  const isDevMode = urlParams.has('dev') && devParam !== '0' && devParam !== 'false';
+  devToolbarDivider.classList.toggle('hidden', !isDevMode);
+  devToolbarGroup.classList.toggle('hidden', !isDevMode);
   const devModalBackdrop = document.getElementById('dev-modal-backdrop')!;
   const devModalStatus = document.getElementById('dev-modal-status')!;
   const devJsonTextarea = document.getElementById('dev-json-textarea') as HTMLTextAreaElement;
@@ -222,6 +232,7 @@ export function initUI(
     hudBottomEl.classList.toggle('dismissed', !viewOpen);
     appEl.classList.toggle('controls-dismissed', !controlsOpen);
     mobileHudPill.classList.toggle('hidden', hudOpen);
+    mobilePortfolioPill.classList.toggle('hidden', hudOpen);
     btnOpenControls.classList.toggle('hidden', controlsOpen || isMobile);
 
     btnDockControls.classList.toggle('active', controlsOpen);
