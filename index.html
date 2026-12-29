@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0c4a6e" />
     <title>Sail Control Studio — Interactive 3D Sail Trim Simulator</title>
     <meta
       name="description"
@@ -146,9 +147,9 @@
               <span id="val-hdg" class="helm-hdg-val">000°</span>
             </span>
             <span class="helm-keys">
-              <kbd id="key-steer-a" class="helm-kbd">A</kbd>
+              <button id="key-steer-a" type="button" class="helm-kbd" aria-label="Steer port (A)">A</button>
               <span class="helm-hint">STEER</span>
-              <kbd id="key-steer-d" class="helm-kbd">D</kbd>
+              <button id="key-steer-d" type="button" class="helm-kbd" aria-label="Steer starboard (D)">D</button>
             </span>
           </div>
         </div>
@@ -325,7 +326,7 @@
             <button id="btn-wing" class="toggle-pill wing-btn hidden" title="Pole genoa out to windward side opposite the mainsail when running">
               Wing-on-Wing
             </button>
-            <span id="maneuver-status" class="maneuver-status"></span>
+            <span id="maneuver-status" class="maneuver-status" aria-live="polite"></span>
           </div>
 
           <div id="wind-sliders" class="slider-group compact"></div>
@@ -396,14 +397,19 @@
             <div class="dev-modal-title-wrap">
               <span class="brand-dot"></span>
               <h2 id="dev-modal-title">Dev Settings Snapshot</h2>
-              <span id="dev-modal-status" class="dev-status-pill hidden"></span>
+              <span id="dev-modal-status" class="dev-status-pill hidden" aria-live="polite"></span>
             </div>
-            <button id="btn-dev-close" class="dev-close-btn" title="Close (Esc)" aria-label="Close">×</button>
+            <button id="btn-dev-close" type="button" class="panel-dismiss-btn" title="Close (Esc)" aria-label="Close">×</button>
           </div>
           <p class="dev-modal-hint">
             Copy this JSON to share exact rig, wind, slider &amp; live physics telemetry — or paste a snapshot below and click <strong>Load JSON</strong> to reproduce it.
           </p>
-          <textarea id="dev-json-textarea" class="dev-json-textarea" spellcheck="false"></textarea>
+          <textarea
+            id="dev-json-textarea"
+            class="dev-json-textarea"
+            aria-label="Sail settings JSON snapshot"
+            spellcheck="false"
+          ></textarea>
           <div class="dev-modal-actions">
             <button id="btn-dev-refresh" class="chip-btn" title="Re-capture current live settings &amp; telemetry">
               Refresh

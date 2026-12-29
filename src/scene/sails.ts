@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import {
-  BOAT_DIMS,
   clamp,
   clampSpinVertexOutOfForetriangle,
   getForestayPoint,

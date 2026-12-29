@@ -182,7 +182,6 @@ export function buildFlattenedKitePlanform(
   const draftLinePts: [number, number][] = [];
   const footDraftPt = samplePolylineAtFrac(footPts, cut.draftPos);
   for (let i = 0; i <= N; i++) {
-    const v = i / N;
     const lp = luffPts[i];
     const rp = leechPts[i];
     const x = lerp(lp[0], rp[0], cut.draftPos);

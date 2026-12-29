@@ -545,7 +545,7 @@ export class SailPhysicsEngine {
     }
 
     // Per-particle collision against shrouds, swept spreaders, backstay, and boom top!
-    this.mainSim.resolveCollision = (pos, i3, iu, iv, u, v) => {
+    this.mainSim.resolveCollision = (pos, i3, _iu, iv, u, v) => {
       const mastT = lerp(BOAT_DIMS.gooseneckT, activeMaxT, v);
       const mp = getMastPoint(rig, mastT);
       const [cx, cy, cz] = clampMainVertexToRig(rig, pos[i3], pos[i3 + 1], pos[i3 + 2], mp[2], lee, u);

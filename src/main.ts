@@ -51,7 +51,20 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.06;
+renderer.domElement.setAttribute('role', 'img');
+renderer.domElement.setAttribute('aria-label', 'Interactive 3D sailboat trim simulator');
 container.appendChild(renderer.domElement);
+
+const themeColorMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+let lastDarkMode: boolean | null = null;
+function syncThemeChrome(dark: boolean) {
+  if (lastDarkMode === dark) return;
+  lastDarkMode = dark;
+  const bg = dark ? '#020617' : '#0c4a6e';
+  document.documentElement.style.backgroundColor = bg;
+  if (themeColorMeta) themeColorMeta.content = bg;
+}
+syncThemeChrome(state.toggles.darkMode);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.15, 320);
@@ -415,6 +428,7 @@ function animate() {
   lastBoatSpeedKnots = phys.boatSpeedKnots;
 
   // 3. Apply boat world heading & update rigid hull/rig/boom BEFORE cloth physics so pins match exact spar positions!
+  syncThemeChrome(state.toggles.darkMode);
   boat.root.rotation.y = state.boatHeadingRad;
   boat.update(phys, state.toggles.darkMode);
 

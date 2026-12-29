@@ -435,7 +435,7 @@ export function initUI(
     twaRow.className = 'slider-row';
     twaRow.innerHTML = `
       <div class="slider-top">
-        <span class="slider-label-wrap"><span class="line-swatch" style="background:#38bdf8"></span>Wind Angle (TWA)</span>
+        <label class="slider-label-wrap" for="wind-twa-input"><span class="line-swatch" style="background:#38bdf8" aria-hidden="true"></span>Wind Angle (TWA)</label>
         <span class="slider-val" id="wind-twa-val">45° Stbd</span>
       </div>
       <input class="slider-input" id="wind-twa-input" type="range" min="-178" max="178" step="1" value="${state.signedTwaDeg}" style="--thumb-color:#38bdf8" />
@@ -462,7 +462,7 @@ export function initUI(
     twsRow.className = 'slider-row';
     twsRow.innerHTML = `
       <div class="slider-top">
-        <span class="slider-label-wrap"><span class="line-swatch" style="background:#f59e0b"></span>Wind Speed (TWS)</span>
+        <label class="slider-label-wrap" for="wind-tws-input"><span class="line-swatch" style="background:#f59e0b" aria-hidden="true"></span>Wind Speed (TWS)</label>
         <span class="slider-val" id="wind-tws-val">${state.twsKnots.toFixed(0)} kt</span>
       </div>
       <input class="slider-input" id="wind-tws-input" type="range" min="5" max="30" step="1" value="${state.twsKnots}" style="--thumb-color:#f59e0b" />
@@ -725,10 +725,13 @@ export function initUI(
   // Visual toggles (sync initial restored toggles, e.g. Dark Mode, Flow Map, Airflow!)
   for (const btn of toggleBtns) {
     const key = btn.dataset.toggle as keyof VisualToggles;
-    btn.classList.toggle('active', Boolean(state.toggles[key]));
+    const isOn = Boolean(state.toggles[key]);
+    btn.classList.toggle('active', isOn);
+    btn.setAttribute('aria-pressed', String(isOn));
     btn.addEventListener('click', () => {
       state.toggles[key] = !state.toggles[key];
       btn.classList.toggle('active', state.toggles[key]);
+      btn.setAttribute('aria-pressed', String(state.toggles[key]));
       actions.onStateChanged();
     });
   }
@@ -945,15 +948,16 @@ export function initUI(
       return `${Math.round(v * 100)}%`;
     };
 
+    const inputId = `ctrl-${id}`;
     row.innerHTML = `
       <div class="slider-top">
-        <span class="slider-label-wrap">
-          <span class="line-swatch" style="background:${meta.color}"></span>
+        <label class="slider-label-wrap" for="${inputId}">
+          <span class="line-swatch" style="background:${meta.color}" aria-hidden="true"></span>
           ${meta.label}
-        </span>
+        </label>
         <span class="slider-val">${formatVal(value)}</span>
       </div>
-      <input class="slider-input" type="range" min="${meta.min}" max="${meta.max}" step="${meta.step}" value="${value}" ${disabled ? 'disabled' : ''} style="--thumb-color:${meta.color}" />
+      <input id="${inputId}" class="slider-input" type="range" min="${meta.min}" max="${meta.max}" step="${meta.step}" value="${value}" ${disabled ? 'disabled' : ''} style="--thumb-color:${meta.color}" />
       <div class="slider-ends"><span>${meta.leftLabel}</span><span>${meta.rightLabel}</span></div>
     `;
 
@@ -990,13 +994,16 @@ export function initUI(
     // Sync top buttons
     rigSegBtns.forEach((b) => b.classList.toggle('active', b.dataset.rig === state.rigType));
     btnBowsprit.classList.toggle('active', state.bowsprit);
+    btnBowsprit.setAttribute('aria-pressed', String(state.bowsprit));
     btnMainToggle.classList.toggle('active', state.mainUp);
+    btnMainToggle.setAttribute('aria-pressed', String(state.mainUp));
     foresailBtns.forEach((b) => b.classList.toggle('active', b.dataset.fore === state.foresail));
 
     const hasHeadsail = state.foresail !== 'none';
     if (!hasHeadsail) state.staysailUp = false;
     btnGsToggle.classList.toggle('hidden', !hasHeadsail);
     btnGsToggle.classList.toggle('active', hasHeadsail && state.staysailUp);
+    btnGsToggle.setAttribute('aria-pressed', String(hasHeadsail && state.staysailUp));
 
     const showKiteHoist = caps.spinnaker !== 'none' && state.rigType === 'fractional';
     kiteHoistWrap.classList.toggle('hidden', !showKiteHoist);
@@ -1029,10 +1036,12 @@ export function initUI(
       const header = document.createElement('button');
       header.type = 'button';
       header.className = 'group-title';
-      header.innerHTML = `<span>${title}</span><span class="group-chevron">▾</span>`;
+      header.setAttribute('aria-expanded', String(!state.collapsedPanels[panelKey]));
+      header.innerHTML = `<span>${title}</span><span class="group-chevron" aria-hidden="true">▾</span>`;
       header.addEventListener('click', () => {
         state.collapsedPanels[panelKey] = !state.collapsedPanels[panelKey];
         group.classList.toggle('collapsed', state.collapsedPanels[panelKey]);
+        header.setAttribute('aria-expanded', String(!state.collapsedPanels[panelKey]));
         actions.onStateChanged();
       });
       const body = document.createElement('div');
@@ -1369,65 +1378,78 @@ export function initUI(
     `;
   }
 
+  const setText = (el: HTMLElement, next: string) => {
+    if (el.textContent !== next) el.textContent = next;
+  };
+  const setClass = (el: HTMLElement, next: string) => {
+    if (el.className !== next) el.className = next;
+  };
+
   function syncTelemetry(phys: PhysicsOutput, live: LiveSailTelemetry) {
     // Tack badge
     const isStbd = phys.tackSign === 1;
-    tackBadge.textContent = isStbd ? 'STBD TACK' : 'PORT TACK';
-    tackBadge.className = `badge ${isStbd ? 'badge-starboard' : 'badge-port'}`;
+    setText(tackBadge, isStbd ? 'STBD TACK' : 'PORT TACK');
+    setClass(tackBadge, `badge ${isStbd ? 'badge-starboard' : 'badge-port'}`);
 
-    valTwa.textContent = `${Math.round(phys.absTwaDeg)}°`;
-    valAwa.textContent = `${Math.round(phys.absAwaDeg)}°`;
-    valAws.textContent = `${phys.awsKnots.toFixed(1)} kt`;
-    valBsp.textContent = `${phys.boatSpeedKnots.toFixed(1)} kt`;
-    valHeel.textContent = `${Math.round(Math.abs(radToDeg(phys.heelRad)))}°`;
+    const twaText = `${Math.round(phys.absTwaDeg)}°`;
+    const bspText = `${phys.boatSpeedKnots.toFixed(1)} kt`;
+    const heelText = `${Math.round(Math.abs(radToDeg(phys.heelRad)))}°`;
+    setText(valTwa, twaText);
+    setText(valAwa, `${Math.round(phys.absAwaDeg)}°`);
+    setText(valAws, `${phys.awsKnots.toFixed(1)} kt`);
+    setText(valBsp, bspText);
+    setText(valHeel, heelText);
 
     // Sync compact mobile / minimized telemetry pill
-    pillTackDot.className = `pill-tack-dot ${isStbd ? 'stbd' : 'port'}`;
-    pillTwa.textContent = `${Math.round(phys.absTwaDeg)}°`;
-    pillBsp.textContent = `${phys.boatSpeedKnots.toFixed(1)} kt`;
-    pillHeel.textContent = `${Math.round(Math.abs(radToDeg(phys.heelRad)))}°`;
+    setClass(pillTackDot, `pill-tack-dot ${isStbd ? 'stbd' : 'port'}`);
+    setText(pillTwa, twaText);
+    setText(pillBsp, bspText);
+    setText(pillHeel, heelText);
 
     // Blend real cloth aerodynamic efficiency with tactical trim efficiency
     const effPct = Math.round(((phys.totalEfficiency + live.aeroEfficiency) * 0.5) * 100);
-    valEff.textContent = `${effPct}%`;
-    valEff.className = `metric-value ${effPct >= 80 ? 'good' : effPct >= 58 ? 'warn' : 'alert'}`;
+    setText(valEff, `${effPct}%`);
+    setClass(valEff, `metric-value ${effPct >= 80 ? 'good' : effPct >= 58 ? 'warn' : 'alert'}`);
 
     // Live Wind Variability (Headers / Lifts & Puffs / Lulls) + Water-Surface Vertical Wind Shear
     windVarBadges.classList.toggle('hidden', !state.windVariability);
     if (state.windVariability) {
       const sh = phys.windShiftDeg;
       if (sh >= 1.2) {
-        badgeWindShift.textContent = `LIFT +${Math.round(sh)}°`;
-        badgeWindShift.className = 'wind-cond-pill lift';
+        setText(badgeWindShift, `LIFT +${Math.round(sh)}°`);
+        setClass(badgeWindShift, 'wind-cond-pill lift');
       } else if (sh <= -1.2) {
-        badgeWindShift.textContent = `HEADER ${Math.round(sh)}°`;
-        badgeWindShift.className = 'wind-cond-pill header';
+        setText(badgeWindShift, `HEADER ${Math.round(sh)}°`);
+        setClass(badgeWindShift, 'wind-cond-pill header');
       } else {
-        badgeWindShift.textContent = `STEADY ${sh >= 0 ? '+' : ''}${Math.round(sh)}°`;
-        badgeWindShift.className = 'wind-cond-pill steady';
+        setText(badgeWindShift, `STEADY ${sh >= 0 ? '+' : ''}${Math.round(sh)}°`);
+        setClass(badgeWindShift, 'wind-cond-pill steady');
       }
 
       const gd = phys.windGustDeltaKnots;
       if (gd >= 0.8) {
-        badgeWindGust.textContent = `PUFF +${gd.toFixed(1)} kt (${phys.effectiveTwsKnots.toFixed(1)})`;
-        badgeWindGust.className = 'wind-cond-pill puff';
+        setText(badgeWindGust, `PUFF +${gd.toFixed(1)} kt (${phys.effectiveTwsKnots.toFixed(1)})`);
+        setClass(badgeWindGust, 'wind-cond-pill puff');
       } else if (gd <= -0.8) {
-        badgeWindGust.textContent = `LULL ${gd.toFixed(1)} kt (${phys.effectiveTwsKnots.toFixed(1)})`;
-        badgeWindGust.className = 'wind-cond-pill lull';
+        setText(badgeWindGust, `LULL ${gd.toFixed(1)} kt (${phys.effectiveTwsKnots.toFixed(1)})`);
+        setClass(badgeWindGust, 'wind-cond-pill lull');
       } else {
-        badgeWindGust.textContent = `TWS ${phys.effectiveTwsKnots.toFixed(1)} kt`;
-        badgeWindGust.className = 'wind-cond-pill steady';
+        setText(badgeWindGust, `TWS ${phys.effectiveTwsKnots.toFixed(1)} kt`);
+        setClass(badgeWindGust, 'wind-cond-pill steady');
       }
 
       if (lastScanFrame % 4 === 0) {
         updateWindSliderLabels(phys.effectiveSignedTwaDeg, phys.effectiveTwsKnots);
       }
     }
-    valShear.textContent = `Deck ${phys.shearDeckTwsKnots.toFixed(1)} → Head ${phys.shearHeadTwsKnots.toFixed(1)} kt • +${phys.shearTwistDeg.toFixed(0)}°`;
+    setText(
+      valShear,
+      `Deck ${phys.shearDeckTwsKnots.toFixed(1)} → Head ${phys.shearHeadTwsKnots.toFixed(1)} kt • +${phys.shearTwistDeg.toFixed(0)}°`
+    );
 
     // Live boat compass heading (000° = North/-Z, 090° = East/+X, 180° = South/+Z, 270° = West/-X) & A/D helm keys
     const compassDeg = (((Math.round(-radToDeg(state.boatHeadingRad)) % 360) + 360) % 360);
-    valHdg.textContent = `${String(compassDeg).padStart(3, '0')}°`;
+    setText(valHdg, `${String(compassDeg).padStart(3, '0')}°`);
     keySteerA.classList.toggle('active', state.steerInput > 0.15);
     keySteerD.classList.toggle('active', state.steerInput < -0.15);
     btnMobileSteerL.classList.toggle('active', state.steerInput > 0.15);
@@ -1471,11 +1493,11 @@ export function initUI(
     }
 
     if (state.maneuver.active) {
-      maneuverStatus.textContent = state.maneuver.type === 'tack' ? 'Tacking...' : 'Gybing...';
+      setText(maneuverStatus, state.maneuver.type === 'tack' ? 'Tacking…' : 'Gybing…');
       updateWindSliderLabels();
       updatePosActiveStates();
     } else if (maneuverStatus.textContent) {
-      maneuverStatus.textContent = '';
+      setText(maneuverStatus, '');
       updatePosActiveStates();
     }
 
@@ -1541,7 +1563,7 @@ export function initUI(
           const mainOverTrimmedDownwind =
             phys.main.active && phys.absTwaDeg > 125 && Math.abs(phys.main.boomAngleRad) < 0.98;
           summary = mainOverTrimmedDownwind
-            ? `Blanketed by over-trimmed mainsail (${shadowPct}%) — ease mainsheet out!`
+            ? `Blanketed by over-trimmed mainsail (${shadowPct}%) — ease mainsheet out`
             : sp.type === 'asym'
               ? state.bowsprit
                 ? `Blanketed by mainsail wake (${shadowPct}%) — heat up or ease tackline`
@@ -1558,7 +1580,7 @@ export function initUI(
           status = 'alert';
           summary =
             phys.absTwaDeg < 82
-              ? 'Too close to wind for spinnaker — bear away!'
+              ? 'Too close to wind for spinnaker — bear away'
               : `Luff curling/collapsing (${curlPct}%) — trim spinnaker sheet`;
         } else if (live.spinTotals.luffingFrac > 0.14) {
           status = 'warning';
