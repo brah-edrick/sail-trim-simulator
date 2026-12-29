@@ -766,7 +766,6 @@ export function createControlLinesVisualizer(): ControlLinesHandle {
 
     const mastBase = getMastPoint(rig, 0);
     const mastHead = getMastPoint(rig, 1);
-    const gooseneck = boat.getGooseneckPos();
     const boomSheetPt = boat.getBoomPoint(BOAT_DIMS.boomSheetAttachT);
     const boomVangPt = boat.getBoomPoint(BOAT_DIMS.boomVangAttachT);
     const boomEnd = boat.getBoomPoint(0.98);

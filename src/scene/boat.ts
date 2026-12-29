@@ -238,6 +238,26 @@ export function createBoatScene(): BoatSceneHandle {
   // Cached gooseneck & boom end for external queries
   const gooseneckVec = new THREE.Vector3(0, 2.25, BOAT_DIMS.mastBaseZ);
   const boomEndVec = new THREE.Vector3(0, 2.25, BOAT_DIMS.mastBaseZ + BOAT_DIMS.boomLength);
+
+  // Pre-allocated scratch vectors for zero-GC per-frame updates
+  const tmpA = new THREE.Vector3();
+  const tmpB = new THREE.Vector3();
+  const tmpChainplate = new THREE.Vector3();
+  const tmpShroudTop = new THREE.Vector3();
+  const tmpBoomMid = new THREE.Vector3();
+  const tmpBoomZ = new THREE.Vector3();
+  const tmpBoomX = new THREE.Vector3();
+  const tmpBoomY = new THREE.Vector3();
+  const tmpBoomBasis = new THREE.Matrix4();
+  const localUp = new THREE.Vector3(0, 1, 0);
+  const spreaderTips: Record<string, THREE.Vector3> = {
+    '-1_0.34': new THREE.Vector3(),
+    '1_0.34': new THREE.Vector3(),
+    '-1_0.65': new THREE.Vector3(),
+    '1_0.65': new THREE.Vector3(),
+  };
+  const shroudPts4: THREE.Vector3[] = [tmpChainplate, tmpA, tmpB, tmpShroudTop];
+  const shroudPts2: THREE.Vector3[] = [tmpChainplate, tmpShroudTop];
   let lastDarkMode: boolean | null = null;
 
   const update = (phys: PhysicsOutput, darkMode = false) => {
@@ -299,7 +319,6 @@ export function createBoatScene(): BoatSceneHandle {
     windexVane.rotation.y = -(phys.signedAwaDeg * Math.PI) / 180;
 
     // Update spreaders
-    const spreaderTips: Record<string, THREE.Vector3> = {};
     for (const sp of spreaderMeshes) {
       const { t, side, span, sweep, yLift } = sp.userData as {
         t: number;
@@ -309,37 +328,37 @@ export function createBoatScene(): BoatSceneHandle {
         yLift: number;
       };
       const rootP = getMastPoint(phys.rig, t);
-      const a = new THREE.Vector3(rootP[0], rootP[1], rootP[2]);
-      const b = new THREE.Vector3(rootP[0] + side * span, rootP[1] + yLift, rootP[2] + sweep);
-      positionCylinderBetween(sp, a, b);
-      spreaderTips[`${side}_${t}`] = b;
+      tmpA.set(rootP[0], rootP[1], rootP[2]);
+      const tip = spreaderTips[`${side}_${t}`];
+      tip.set(rootP[0] + side * span, rootP[1] + yLift, rootP[2] + sweep);
+      positionCylinderBetween(sp, tmpA, tip);
     }
 
     // Update shrouds (cap shroud runs chainplate -> lower tip -> upper tip -> hound/masthead)
     for (const s of shroudLines) {
-      const chainplate = new THREE.Vector3(
+      tmpChainplate.set(
         s.side * BOAT_DIMS.shroudChainplateX,
         BOAT_DIMS.shroudChainplateY,
         BOAT_DIMS.mastBaseZ + BOAT_DIMS.shroudChainplateZOffset
       );
       if (s.upper) {
-        const lowerTip = spreaderTips[`${s.side}_0.34`];
-        const upperTip = spreaderTips[`${s.side}_0.65`];
         const topP = getMastPoint(phys.rig, Math.min(0.97, phys.rig.forestayMastT + 0.02));
-        const top = new THREE.Vector3(topP[0], topP[1], topP[2]);
+        tmpShroudTop.set(topP[0], topP[1], topP[2]);
+        shroudPts4[1] = spreaderTips[`${s.side}_0.34`];
+        shroudPts4[2] = spreaderTips[`${s.side}_0.65`];
         updateTubeGeometry(
           s.mesh.geometry as THREE.BufferGeometry,
-          [chainplate, lowerTip, upperTip, top],
+          shroudPts4,
           0.013,
           0.013,
           STAY_RADIAL
         );
       } else {
         const lowerRoot = getMastPoint(phys.rig, 0.34);
-        const top = new THREE.Vector3(lowerRoot[0], lowerRoot[1], lowerRoot[2]);
+        tmpShroudTop.set(lowerRoot[0], lowerRoot[1], lowerRoot[2]);
         updateTubeGeometry(
           s.mesh.geometry as THREE.BufferGeometry,
-          [chainplate, top],
+          shroudPts2,
           0.012,
           0.012,
           STAY_RADIAL
@@ -368,15 +387,14 @@ export function createBoatScene(): BoatSceneHandle {
       gooseneckVec.z + cosYaw * cosPitch * BOAT_DIMS.boomLength
     );
 
-    const boomMid = gooseneckVec.clone().lerp(boomEndVec, 0.5);
-    boomMesh.position.copy(boomMid);
+    tmpBoomMid.lerpVectors(gooseneckVec, boomEndVec, 0.5);
+    boomMesh.position.copy(tmpBoomMid);
     // Orient boom strictly in hullGroup-local space (never world-space lookAt!)
-    const boomZ = new THREE.Vector3().subVectors(boomEndVec, gooseneckVec).normalize();
-    const localUp = new THREE.Vector3(0, 1, 0);
-    const boomX = new THREE.Vector3().crossVectors(localUp, boomZ).normalize();
-    const boomY = new THREE.Vector3().crossVectors(boomZ, boomX).normalize();
-    const boomBasis = new THREE.Matrix4().makeBasis(boomX, boomY, boomZ);
-    boomMesh.quaternion.setFromRotationMatrix(boomBasis);
+    tmpBoomZ.subVectors(boomEndVec, gooseneckVec).normalize();
+    tmpBoomX.crossVectors(localUp, tmpBoomZ).normalize();
+    tmpBoomY.crossVectors(tmpBoomZ, tmpBoomX).normalize();
+    tmpBoomBasis.makeBasis(tmpBoomX, tmpBoomY, tmpBoomZ);
+    boomMesh.quaternion.setFromRotationMatrix(tmpBoomBasis);
 
     // Update Traveler Car
     travelerCar.position.set(phys.main.travelerX, BOAT_DIMS.travelerY + 0.06, BOAT_DIMS.travelerZ);
@@ -396,29 +414,21 @@ export function createBoatScene(): BoatSceneHandle {
     if (phys.rig.polePresent) {
       const mastPoleT = (phys.rig.poleInboardY - phys.rig.mastBaseY) / phys.rig.mastHeight;
       const inboardP = getMastPoint(phys.rig, mastPoleT);
-      const a = new THREE.Vector3(inboardP[0], inboardP[1], inboardP[2] - 0.08);
-      const b = new THREE.Vector3(
-        phys.rig.poleTipLocal[0],
-        phys.rig.poleTipLocal[1],
-        phys.rig.poleTipLocal[2]
-      );
-      orientFixedLengthCylinder(spinPoleMesh, a, b);
-      poleTipRing.position.copy(b);
-      poleCarMesh.position.copy(a);
+      tmpA.set(inboardP[0], inboardP[1], inboardP[2] - 0.08);
+      tmpB.set(phys.rig.poleTipLocal[0], phys.rig.poleTipLocal[1], phys.rig.poleTipLocal[2]);
+      orientFixedLengthCylinder(spinPoleMesh, tmpA, tmpB);
+      poleTipRing.position.copy(tmpB);
+      poleCarMesh.position.copy(tmpA);
     } else if (showWhiskerPole) {
-      const a = new THREE.Vector3(
+      tmpA.set(
         phys.genoa.whiskerInboardLocal[0],
         phys.genoa.whiskerInboardLocal[1],
         phys.genoa.whiskerInboardLocal[2]
       );
-      const b = new THREE.Vector3(
-        phys.genoa.clewLocal[0],
-        phys.genoa.clewLocal[1],
-        phys.genoa.clewLocal[2]
-      );
-      orientFixedLengthCylinder(whiskerPoleMesh, a, b);
-      poleTipRing.position.copy(b);
-      poleCarMesh.position.copy(a);
+      tmpB.set(phys.genoa.clewLocal[0], phys.genoa.clewLocal[1], phys.genoa.clewLocal[2]);
+      orientFixedLengthCylinder(whiskerPoleMesh, tmpA, tmpB);
+      poleTipRing.position.copy(tmpB);
+      poleCarMesh.position.copy(tmpA);
     }
   };
 
@@ -865,35 +875,42 @@ function buildSmoothCoachroof(
   }
 }
 
+const _cylDir = new THREE.Vector3();
+const _upY = new THREE.Vector3(0, 1, 0);
+const _tubeTangent = new THREE.Vector3();
+const _tubeNormal = new THREE.Vector3();
+const _tubeBinormal = new THREE.Vector3();
+const _tubeRef = new THREE.Vector3();
+
 /**
  * Position a Y-aligned cylinder mesh between points a and b, scaling length to fit.
  */
-export function positionCylinderBetween(mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3) {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  const len = dir.length();
+function positionCylinderBetween(mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3) {
+  _cylDir.subVectors(b, a);
+  const len = _cylDir.length();
   if (len < 0.0001) return;
-  mesh.position.copy(a).addScaledVector(dir, 0.5);
+  mesh.position.copy(a).addScaledVector(_cylDir, 0.5);
   mesh.scale.set(1, len / (mesh.geometry as THREE.CylinderGeometry).parameters.height, 1);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+  mesh.quaternion.setFromUnitVectors(_upY, _cylDir.multiplyScalar(1 / len));
 }
 
 /**
  * Orient a fixed-length Y-aligned pole mesh starting at `a` toward `b` WITHOUT altering scale.
  */
 function orientFixedLengthCylinder(mesh: THREE.Mesh, a: THREE.Vector3, b: THREE.Vector3) {
-  const dir = new THREE.Vector3().subVectors(b, a);
-  if (dir.lengthSq() < 1e-8) return;
-  dir.normalize();
+  _cylDir.subVectors(b, a);
+  if (_cylDir.lengthSq() < 1e-8) return;
+  _cylDir.normalize();
   const halfLen = (mesh.geometry as THREE.CylinderGeometry).parameters.height * 0.5;
-  mesh.position.copy(a).addScaledVector(dir, halfLen);
+  mesh.position.copy(a).addScaledVector(_cylDir, halfLen);
   mesh.scale.set(1, 1, 1);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+  mesh.quaternion.setFromUnitVectors(_upY, _cylDir);
 }
 
 /**
  * Create a tapered tubular geometry along N points that can be updated in-place every frame.
  */
-export function createTubeAlongPoints(
+function createTubeAlongPoints(
   pts: THREE.Vector3[],
   rBottom: number,
   rTop: number,
@@ -940,38 +957,34 @@ export function updateTubeGeometry(
   const posAttr = geo.getAttribute('position') as THREE.BufferAttribute;
   const arr = posAttr.array as Float32Array;
   const n = pts.length;
-  const tangent = new THREE.Vector3();
-  const normal = new THREE.Vector3();
-  const binormal = new THREE.Vector3();
-  const ref = new THREE.Vector3();
 
   for (let i = 0; i < n; i++) {
     const t = n > 1 ? i / (n - 1) : 0;
     const r = rBottom + (rTop - rBottom) * t;
     if (i === 0) {
-      tangent.subVectors(pts[1], pts[0]);
+      _tubeTangent.subVectors(pts[1], pts[0]);
     } else if (i === n - 1) {
-      tangent.subVectors(pts[n - 1], pts[n - 2]);
+      _tubeTangent.subVectors(pts[n - 1], pts[n - 2]);
     } else {
-      tangent.subVectors(pts[i + 1], pts[i - 1]);
+      _tubeTangent.subVectors(pts[i + 1], pts[i - 1]);
     }
-    if (tangent.lengthSq() < 1e-8) tangent.set(0, 1, 0);
-    else tangent.normalize();
+    if (_tubeTangent.lengthSq() < 1e-8) _tubeTangent.set(0, 1, 0);
+    else _tubeTangent.normalize();
 
-    if (Math.abs(tangent.x) < 0.85) ref.set(1, 0, 0);
-    else ref.set(0, 1, 0);
+    if (Math.abs(_tubeTangent.x) < 0.85) _tubeRef.set(1, 0, 0);
+    else _tubeRef.set(0, 1, 0);
 
-    normal.crossVectors(tangent, ref).normalize();
-    binormal.crossVectors(tangent, normal).normalize();
+    _tubeNormal.crossVectors(_tubeTangent, _tubeRef).normalize();
+    _tubeBinormal.crossVectors(_tubeTangent, _tubeNormal).normalize();
 
     for (let j = 0; j <= radialSegments; j++) {
       const angle = (j / radialSegments) * Math.PI * 2;
       const cos = Math.cos(angle) * r;
       const sin = Math.sin(angle) * r;
       const idx = (i * (radialSegments + 1) + j) * 3;
-      arr[idx] = pts[i].x + normal.x * cos + binormal.x * sin;
-      arr[idx + 1] = pts[i].y + normal.y * cos + binormal.y * sin;
-      arr[idx + 2] = pts[i].z + normal.z * cos + binormal.z * sin;
+      arr[idx] = pts[i].x + _tubeNormal.x * cos + _tubeBinormal.x * sin;
+      arr[idx + 1] = pts[i].y + _tubeNormal.y * cos + _tubeBinormal.y * sin;
+      arr[idx + 2] = pts[i].z + _tubeNormal.z * cos + _tubeBinormal.z * sin;
     }
   }
   posAttr.needsUpdate = true;
